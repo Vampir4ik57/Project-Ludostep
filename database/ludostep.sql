@@ -1,9 +1,22 @@
+-- =========================================
+-- LudoStep: схема базы данных PostgreSQL
+-- =========================================
+
+-- ВНИМАНИЕ:
+-- Скрипт удаляет существующую базу данных ludostep
+-- вместе со всеми хранящимися в ней данными.
+
 DROP DATABASE IF EXISTS ludostep WITH (FORCE);
 CREATE DATABASE ludostep WITH ENCODING = 'UTF8' TEMPLATE = template0;
 \connect ludostep
 
 BEGIN;
 
+-- =========================================
+-- Создание таблиц
+-- =========================================
+
+-- Пользователи приложения и данные для авторизации
 CREATE TABLE users (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     username VARCHAR(50) NOT NULL UNIQUE,
@@ -12,6 +25,7 @@ CREATE TABLE users (
     date_last_login TIMESTAMPTZ
 );
 
+-- Баланс ресурсов пользователя и статистика их получения и расходования
 CREATE TABLE resources (
     user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     amount BIGINT NOT NULL DEFAULT 0,
@@ -21,6 +35,7 @@ CREATE TABLE resources (
     CHECK (amount >= 0 AND earn_total >= 0 AND spent_total >= 0)
 );
 
+-- Персональные настройки пользователя
 CREATE TABLE settings (
     user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     language VARCHAR(10) NOT NULL DEFAULT 'ru',
@@ -28,6 +43,7 @@ CREATE TABLE settings (
     notifications_enabled BOOLEAN NOT NULL DEFAULT TRUE
 );
 
+-- Ежедневная статистика количества пройденных пользователем шагов
 CREATE TABLE daily_steps (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -38,6 +54,7 @@ CREATE TABLE daily_steps (
     UNIQUE (user_id, step_date)
 );
 
+-- История операций по начислению, расходованию и корректировке ресурсов
 CREATE TABLE resource_transactions (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -47,16 +64,18 @@ CREATE TABLE resource_transactions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Маршруты приложения с указанием типа и общей протяжённости
 CREATE TABLE routes (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(150) NOT NULL,
     description TEXT,
-    route_type VARCHAR(30) NOT NULL 
-	CHECK (route_type IN ('main', 'secondary')),
+    route_type VARCHAR(30) NOT NULL
+    CHECK (route_type IN ('main', 'secondary')),
     total_distance NUMERIC(12,3) NOT NULL CHECK (total_distance > 0),
     cover_image_url TEXT
 );
 
+-- Контрольные точки, составляющие маршруты
 CREATE TABLE route_points (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     route_id BIGINT NOT NULL REFERENCES routes(id) ON DELETE CASCADE,
@@ -68,6 +87,7 @@ CREATE TABLE route_points (
     UNIQUE (route_id, point_order)
 );
 
+-- Маршруты пользователей и информация об их прохождении
 CREATE TABLE user_routes (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -81,6 +101,7 @@ CREATE TABLE user_routes (
     UNIQUE (user_id, route_id)
 );
 
+-- Игровые места с описанием, изображением и адресом
 CREATE TABLE places (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(150) NOT NULL,
@@ -91,6 +112,7 @@ CREATE TABLE places (
     address TEXT
 );
 
+-- Связь пользователей с открытыми ими игровыми местами
 CREATE TABLE unlocked_places (
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     place_id BIGINT NOT NULL REFERENCES places(id) ON DELETE RESTRICT,
@@ -98,17 +120,19 @@ CREATE TABLE unlocked_places (
     PRIMARY KEY (user_id, place_id)
 );
 
+-- Каталог игровых бонусов и параметры их действия
 CREATE TABLE bonuses (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(120) NOT NULL,
     description TEXT,
     bonus_type VARCHAR(30) NOT NULL
-    	CHECK (bonus_type IN ('resource', 'freezing')),
+        CHECK (bonus_type IN ('resource', 'freezing')),
     effect_value NUMERIC(12,4) NOT NULL,
     duration_seconds INTEGER NOT NULL CHECK (duration_seconds > 0),
     is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
+-- Бонусы пользователей, их количество и состояние активации
 CREATE TABLE user_bonuses (
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     bonuses_id BIGINT NOT NULL REFERENCES bonuses(id) ON DELETE RESTRICT,
@@ -120,6 +144,7 @@ CREATE TABLE user_bonuses (
     CHECK (expires_at IS NULL OR activated_at IS NULL OR expires_at >= activated_at)
 );
 
+-- Каталог уровней редкости игровых предметов
 CREATE TABLE rarities (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(50) NOT NULL UNIQUE,
@@ -128,17 +153,19 @@ CREATE TABLE rarities (
     description TEXT
 );
 
+-- Каталог игровых предметов с указанием типа и редкости
 CREATE TABLE items (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(120) NOT NULL,
     description TEXT,
     item_type VARCHAR(30) NOT NULL
-	 CHECK (item_type IN ('avatar')),
+     CHECK (item_type IN ('avatar')),
     rarity_id BIGINT REFERENCES rarities(id) ON DELETE RESTRICT,
     image_url TEXT,
     is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
+-- Инвентарь пользователей с количеством и состоянием предметов
 CREATE TABLE user_inventory (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -149,6 +176,7 @@ CREATE TABLE user_inventory (
     UNIQUE (user_id, item_id)
 );
 
+-- Каталог наград с привязкой к бонусам, маршрутам, местам, предметам или ресурсам
 -- Целевые внешние ключи, допускающие значение null, являются альтернативами, выбранными параметром reward_type.
 CREATE TABLE reward_catalog (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -170,6 +198,7 @@ CREATE TABLE reward_catalog (
     )
 );
 
+-- Игровые колёса приключений и стоимость одной прокрутки
 CREATE TABLE wheels (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(120) NOT NULL,
@@ -179,6 +208,7 @@ CREATE TABLE wheels (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Награды колёс с весами выпадения и правилами обработки повторов
 CREATE TABLE wheel_rewards (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     wheel_id BIGINT NOT NULL REFERENCES wheels(id) ON DELETE CASCADE,
@@ -190,6 +220,7 @@ CREATE TABLE wheel_rewards (
     UNIQUE (wheel_id, reward_id)
 );
 
+-- История прокруток колёс пользователями и результаты операций
 CREATE TABLE wheel_spins (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -199,9 +230,10 @@ CREATE TABLE wheel_spins (
         CHECK (spin_status IN ('pending', 'completed', 'failed', 'cancelled')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK (spin_status <> 'completed'
-    	OR wheel_reward_id IS NOT NULL)
+        OR wheel_reward_id IS NOT NULL)
 );
 
+-- Каталог достижений с условиями получения и возможными наградами
 CREATE TABLE achievements (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(150) NOT NULL,
@@ -213,6 +245,7 @@ CREATE TABLE achievements (
     is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
+-- Прогресс пользователей по достижениям и информация об их получении
 CREATE TABLE user_achievements (
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     achievement_id BIGINT NOT NULL REFERENCES achievements(id) ON DELETE RESTRICT,
@@ -222,6 +255,7 @@ CREATE TABLE user_achievements (
     PRIMARY KEY (user_id, achievement_id)
 );
 
+-- Каталог заданий с условиями выполнения, сроками действия и наградами
 CREATE TABLE quests (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name VARCHAR(150) NOT NULL,
@@ -235,6 +269,7 @@ CREATE TABLE quests (
     CHECK (valid_until IS NULL OR valid_from IS NULL OR valid_until >= valid_from)
 );
 
+-- Задания пользователей, их текущий прогресс и статус выполнения
 CREATE TABLE user_quests (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -247,5 +282,98 @@ CREATE TABLE user_quests (
     claimed_at TIMESTAMPTZ,
     UNIQUE (user_id, quest_id)
 );
+
+-- =========================================
+-- Создание индексов
+-- =========================================
+
+-- История операций с ресурсами пользователя
+CREATE INDEX IF NOT EXISTS idx_resource_transactions_user_created
+    ON resource_transactions (user_id, created_at DESC);
+
+-- История прокруток колеса пользователя
+CREATE INDEX IF NOT EXISTS idx_wheel_spins_user_created
+    ON wheel_spins (user_id, created_at DESC);
+
+-- Поиск прокруток по выпавшей награде
+CREATE INDEX IF NOT EXISTS idx_wheel_spins_wheel_reward
+    ON wheel_spins (wheel_reward_id);
+
+-- Поиск пользователей, открывших определённый маршрут
+CREATE INDEX IF NOT EXISTS idx_user_routes_route
+    ON user_routes (route_id);
+
+-- Поиск пользователей, открывших определённое место
+CREATE INDEX IF NOT EXISTS idx_unlocked_places_place
+    ON unlocked_places (place_id);
+
+-- Поиск пользователей, имеющих определённый бонус
+CREATE INDEX IF NOT EXISTS idx_user_bonuses_bonus
+    ON user_bonuses (bonuses_id);
+
+-- Поиск пользователей, имеющих определённый предмет
+CREATE INDEX IF NOT EXISTS idx_user_inventory_item
+    ON user_inventory (item_id);
+
+-- Поиск колёс, в которых используется определённая награда
+CREATE INDEX IF NOT EXISTS idx_wheel_rewards_reward
+    ON wheel_rewards (reward_id);
+
+-- Поиск пользователей, получивших определённое достижение
+CREATE INDEX IF NOT EXISTS idx_user_achievements_achievement
+    ON user_achievements (achievement_id);
+
+-- Поиск пользователей, которым назначено определённое задание
+CREATE INDEX IF NOT EXISTS idx_user_quests_quest
+    ON user_quests (quest_id);
+
+-- Поиск наград по соответствующим объектам
+CREATE INDEX IF NOT EXISTS idx_reward_catalog_bonus
+    ON reward_catalog (bonuses_id);
+
+CREATE INDEX IF NOT EXISTS idx_reward_catalog_route
+    ON reward_catalog (route_id);
+
+CREATE INDEX IF NOT EXISTS idx_reward_catalog_place
+    ON reward_catalog (place_id);
+
+CREATE INDEX IF NOT EXISTS idx_reward_catalog_item
+    ON reward_catalog (item_id);
+
+-- Поиск достижений по связанной награде
+CREATE INDEX IF NOT EXISTS idx_achievements_reward
+    ON achievements (reward_id);
+
+-- Поиск заданий по связанной награде
+CREATE INDEX IF NOT EXISTS idx_quests_reward
+    ON quests (reward_id);
+
+-- =========================================
+-- Создание триггеров
+-- =========================================
+
+-- Автоматическое обновление времени изменения записи
+
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = CURRENT_TIMESTAMP;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Обновление времени изменения баланса пользователя
+
+CREATE TRIGGER trg_resources_updated_at
+    BEFORE UPDATE ON resources
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();
+
+-- Обновление времени изменения настроек пользователя
+
+CREATE TRIGGER trg_settings_updated_at
+    BEFORE UPDATE ON settings
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();
 
 COMMIT;
