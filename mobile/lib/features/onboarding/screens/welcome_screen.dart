@@ -5,7 +5,7 @@ import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 
 import '../../../core/theme/app_colors.dart';
-
+import '../../../core/navigation/app_page_route.dart';
 class WelcomeScreen extends StatelessWidget
 {
   const WelcomeScreen({super.key});
@@ -127,7 +127,7 @@ class WelcomeScreen extends StatelessWidget
                   onPressed: ()
                   {
                     Navigator.of(context).push(
-                      MaterialPageRoute(
+                      AppPageRoute(
                         builder: (context)
                         {
                           return const ActivityInfoScreen();

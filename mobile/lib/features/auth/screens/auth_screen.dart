@@ -5,7 +5,7 @@ import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 import '../../profile/screens/profile_setup_screen.dart';
-
+import '../../../core/navigation/app_page_route.dart';
 class AuthScreen extends StatefulWidget
 {
   const AuthScreen({super.key});
@@ -224,7 +224,7 @@ class _AuthScreenState extends State<AuthScreen>
     if (_isRegistering)
     {
       Navigator.of(context).push(
-        MaterialPageRoute(
+        AppPageRoute(
           builder: (context) => const ProfileSetupScreen(),
         ),
       );

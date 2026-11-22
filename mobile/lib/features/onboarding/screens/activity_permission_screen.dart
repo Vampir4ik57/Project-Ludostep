@@ -7,7 +7,7 @@ import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 
 import '../../step_tracking/services/health_permission_service.dart';
-
+import '../../../core/navigation/app_page_route.dart';
 class ActivityPermissionScreen extends StatefulWidget
 {
   const ActivityPermissionScreen({super.key});

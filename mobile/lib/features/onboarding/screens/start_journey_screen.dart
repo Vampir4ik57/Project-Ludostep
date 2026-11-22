@@ -4,7 +4,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
-
+import '../../../core/navigation/app_page_route.dart';
 class StartJourneyScreen extends StatefulWidget
 {
   final String gender;

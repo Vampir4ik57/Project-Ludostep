@@ -5,7 +5,7 @@ import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 import '../../onboarding/screens/start_journey_screen.dart';
-
+import '../../../core/navigation/app_page_route.dart';
 class ProfileSetupScreen extends StatefulWidget
 {
   const ProfileSetupScreen({super.key});
@@ -151,8 +151,8 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen>
       return;
     }
 
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(
+    Navigator.of(context).push(
+      AppPageRoute(
         builder: (context) => StartJourneyScreen(
           gender: _selectedGender!,
           height: _height.round(),

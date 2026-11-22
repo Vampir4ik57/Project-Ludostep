@@ -8,7 +8,7 @@ import '../../../core/widgets/progress_bar.dart';
 
 import '../../step_tracking/services/health_permission_service.dart';
 import '../../auth/screens/auth_screen.dart';
-
+import '../../../core/navigation/app_page_route.dart';
 class ActivityInfoScreen extends StatefulWidget
 {
   const ActivityInfoScreen({super.key});
@@ -92,8 +92,8 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
 
   void _continueToNext()
   {
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(
+    Navigator.of(context).push(
+      AppPageRoute(
         builder: (context)
         {
           return const AuthScreen();
