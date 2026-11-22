@@ -1,3 +1,4 @@
+
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
@@ -6,7 +7,7 @@ import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 
 import '../../step_tracking/services/health_permission_service.dart';
-
+import '../../auth/screens/auth_screen.dart';
 
 class ActivityInfoScreen extends StatefulWidget
 {
@@ -25,11 +26,12 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
 
   bool _isLoading = false;
   bool _hasPermission = false;
+  bool _permissionDenied = false;
 
   String? _errorMessage;
 
 
-  // Запрос системного разрешения
+  // Запрос разрешения на физическую активность
 
   Future<void> _requestPermission() async
   {
@@ -37,6 +39,7 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
 
     setState(() {
       _isLoading = true;
+      _permissionDenied = false;
       _errorMessage = null;
     });
 
@@ -49,29 +52,14 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
 
       setState(() {
         _hasPermission = result;
-      });
+        _permissionDenied = !result;
 
-      if (!result)
-      {
-        setState(() {
+        if (!result)
+        {
           _errorMessage =
-              'Доступ к шагам не предоставлен. '
-              'Попробуйте ещё раз.';
-        });
-
-        return;
-      }
-
-      // Пока показываем подтверждение.
-      // Позже здесь добавим переход к авторизации.
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Доступ к физической активности предоставлен!',
-          ),
-        ),
-      );
+              'Доступ не предоставлен. Попробуйте ещё раз.';
+        }
+      });
     }
     catch (error)
     {
@@ -80,9 +68,12 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
       if (!mounted) return;
 
       setState(() {
-        _errorMessage = error
-            .toString()
-            .replaceFirst('Exception: ', '');
+        _hasPermission = false;
+        _permissionDenied = true;
+
+        _errorMessage =
+            'Не удалось получить доступ. '
+            'Проверьте настройки разрешений.';
       });
     }
     finally
@@ -97,6 +88,65 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
   }
 
 
+  // Действие после успешного предоставления разрешения
+
+  void _continueToNext()
+  {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (context)
+        {
+          return const AuthScreen();
+        },
+      ),
+    );
+  }
+
+  // Открытие настроек Health Connect
+
+  Future<void> _openHealthSettings() async
+  {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try
+    {
+      final opened =
+          await _healthService.openHealthConnectSettings();
+
+      if (!mounted) return;
+
+      if (!opened)
+      {
+        setState(() {
+          _errorMessage =
+              'Не удалось открыть настройки Health Connect.';
+        });
+      }
+    }
+    catch (error)
+    {
+      debugPrint('Settings error: $error');
+
+      if (!mounted) return;
+
+      setState(() {
+        _errorMessage =
+            'Ошибка открытия настроек разрешений.';
+      });
+    }
+    finally
+    {
+      if (mounted)
+      {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
   @override
   Widget build(BuildContext context)
   {
@@ -154,13 +204,13 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
 
                 const Spacer(),
 
-                // Наша анимированная дорожка
+                // Анимированные следы гуся
 
                 const FootstepsTrail(),
 
                 const Spacer(),
 
-                // Ошибка или сообщение
+                // Сообщение об ошибке
 
                 if (_errorMessage != null)
                   Padding(
@@ -175,21 +225,39 @@ class _ActivityInfoScreenState extends State<ActivityInfoScreen>
 
                       style: const TextStyle(
                         fontSize: 12,
-                        color: Colors.orangeAccent,
+                        color: AppColors.errorRed,
                       ),
                     ),
                   ),
 
-                // Кнопка вызова системного разрешения
+                // Кнопка с изменяемым состоянием
 
                 PrimaryButton(
                   text: _isLoading
-                      ? 'Загрузка...'
-                      : _hasPermission
-                          ? 'Разрешено'
+                      ? 'Проверка...'
+                      : _permissionDenied
+                          ? 'Открыть настройки'
                           : 'Продолжить',
 
-                  onPressed: _requestPermission,
+                  backgroundColor: _hasPermission
+                      ? AppColors.green
+                      : _permissionDenied
+                          ? AppColors.errorRed
+                          : AppColors.primaryBlue,
+
+                  icon: _hasPermission
+                      ? Icons.check_circle
+                      : _permissionDenied
+                          ? Icons.error_outline
+                          : null,
+
+                  onPressed: _isLoading
+                      ? null
+                      : _hasPermission
+                          ? _continueToNext
+                          : _permissionDenied
+                              ? _openHealthSettings
+                              : _requestPermission,
                 ),
 
                 const SizedBox(height: 12),
@@ -211,36 +279,36 @@ class FootstepsTrail extends StatefulWidget
 {
   const FootstepsTrail({super.key});
 
-  // Последние согласованные координаты
+  // Координаты лапок в порядке движения гуся
 
   static const List<Offset> positions = [
 
     // Нижняя часть дорожки
 
-    Offset(0.00, 0.87), // 1
-    Offset(0.07, 0.70), // 2
+    Offset(0.00, 0.87),
+    Offset(0.07, 0.70),
 
-    Offset(0.18, 0.87), // 3
-    Offset(0.24, 0.70), // 4
+    Offset(0.18, 0.87),
+    Offset(0.24, 0.70),
 
-    Offset(0.34, 0.87), // 5
-    Offset(0.40, 0.69), // 6
+    Offset(0.34, 0.87),
+    Offset(0.40, 0.69),
 
     // Средняя часть
 
-    Offset(0.50, 0.81), // 7
-    Offset(0.54, 0.62), // 8
+    Offset(0.50, 0.81),
+    Offset(0.54, 0.62),
 
-    Offset(0.69, 0.72), // 9
-    Offset(0.67, 0.51), // 10
+    Offset(0.69, 0.72),
+    Offset(0.67, 0.51),
 
     // Верхняя часть
 
-    Offset(0.83, 0.54), // 11
-    Offset(0.80, 0.32), // 12
+    Offset(0.83, 0.54),
+    Offset(0.80, 0.32),
 
-    Offset(0.93, 0.40), // 13
-    Offset(0.92, 0.19), // 14
+    Offset(0.93, 0.40),
+    Offset(0.92, 0.19),
   ];
 
   @override
@@ -258,14 +326,14 @@ class _FootstepsTrailState extends State<FootstepsTrail>
   {
     super.initState();
 
-    // Создаём общий контроллер анимации
+    // Общий контроллер анимации
 
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2600),
+      duration: const Duration(milliseconds: 3600),
     );
 
-    // Запускаем анимацию
+    // Запускаем появление следов
 
     _controller.forward();
   }
@@ -273,8 +341,6 @@ class _FootstepsTrailState extends State<FootstepsTrail>
   @override
   void dispose()
   {
-    // Освобождаем контроллер
-
     _controller.dispose();
 
     super.dispose();
@@ -306,13 +372,12 @@ class _FootstepsTrailState extends State<FootstepsTrail>
                     final position =
                         FootstepsTrail.positions[index];
 
-                    // Время начала анимации каждой лапки
+                    // Количество лапок
 
-                    // Общее количество шагов
+                    final stepCount =
+                        FootstepsTrail.positions.length;
 
-                    final stepCount = FootstepsTrail.positions.length;
-
-                    // Начало анимации конкретной лапки
+                    // Начало анимации каждой лапки
 
                     final start = index / stepCount;
 
@@ -332,7 +397,7 @@ class _FootstepsTrailState extends State<FootstepsTrail>
 
 
                     // =================================
-                    // 1. ПОЯВЛЕНИЕ
+                    // 1. ПОЯВЛЕНИЕ ЛАПКИ
                     // =================================
 
                     final opacity = Curves.easeOut
@@ -536,6 +601,8 @@ class GooseFootprintPainter extends CustomPainter
 
     path.close();
 
+    // Рисуем основную форму
+
     canvas.drawPath(path, paint);
 
 
@@ -573,6 +640,8 @@ class GooseFootprintPainter extends CustomPainter
     );
 
     reliefPath.close();
+
+    // Рисуем рельеф
 
     canvas.drawPath(
       reliefPath,
