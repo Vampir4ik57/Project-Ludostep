@@ -1,0 +1,107 @@
+
+# ==============================
+# IDE
+# ==============================
+
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.suo
+*.user
+
+# ==============================
+# Java / Maven / Spring Boot
+# ==============================
+
+**/target/
+**/build/
+*.class
+*.jar
+*.war
+*.ear
+
+# Maven Wrapper JAR is downloaded automatically
+# Keep wrapper properties and scripts in Git
+**/.mvn/wrapper/maven-wrapper.jar
+
+# ==============================
+# Logs
+# ==============================
+
+*.log
+logs/
+
+# ==============================
+# Flutter / Dart
+# ==============================
+
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.pub-cache/
+**/.pub/
+**/coverage/
+**/doc/api/
+**/.widget_preview/
+
+# ==============================
+# Android
+# ==============================
+
+**/.gradle/
+**/local.properties
+**/captures/
+**/.cxx/
+
+# Signing keys and secrets
+**/key.properties
+**/*.keystore
+**/*.jks
+
+# ==============================
+# iOS / macOS
+# ==============================
+
+**/Pods/
+**/DerivedData/
+**/xcuserdata/
+**/Flutter/ephemeral/
+**/Flutter/Generated.xcconfig
+**/Flutter/flutter_export_environment.sh
+
+# ==============================
+# Environment and secrets
+# ==============================
+
+.env
+.env.*
+!.env.example
+
+# ==============================
+# Operating system
+# ==============================
+
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ==============================
+# Temporary files
+# ==============================
+
+*.tmp
+*.temp
+*.swp
+*.bak
+*~
+
+# ==============================
+# Project-specific temporary files
+# ==============================
+
+tree.txt
+**/tree.txt
+backend.rar
+**/backend.rar

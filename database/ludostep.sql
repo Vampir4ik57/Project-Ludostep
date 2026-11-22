@@ -23,6 +23,7 @@ CREATE TABLE users (
     password_hash TEXT NOT NULL,
     birth_date DATE,
     gender VARCHAR(20),
+    email VARCHAR(254) NOT NULL UNIQUE,
     date_registration TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     date_last_login TIMESTAMPTZ
 );

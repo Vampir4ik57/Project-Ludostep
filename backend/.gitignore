@@ -1,0 +1,73 @@
+
+# ==============================
+# Java / Maven / Spring Boot
+# ==============================
+
+target/
+*.class
+*.jar
+*.war
+*.ear
+
+# Maven Wrapper JAR
+.mvn/wrapper/maven-wrapper.jar
+
+# Spring Boot generated files
+HELP.md
+
+# ==============================
+# IDE
+# ==============================
+
+# IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Eclipse / Spring Tool Suite
+.apt_generated/
+.classpath
+.factorypath
+.project
+.settings/
+.springBeans
+.sts4-cache/
+
+# NetBeans
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+# VS Code
+.vscode/
+
+# ==============================
+# Environment and secrets
+# ==============================
+
+.env
+.env.*
+!.env.example
+
+# ==============================
+# Logs and temporary files
+# ==============================
+
+*.log
+logs/
+*.tmp
+*.temp
+*.swp
+*.bak
+*~
+
+# ==============================
+# Project-specific temporary files
+# ==============================
+
+tree.txt
+f.txt
+backend.rar
