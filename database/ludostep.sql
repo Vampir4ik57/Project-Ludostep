@@ -24,7 +24,10 @@ CREATE TABLE users (
     birth_date DATE,
     gender VARCHAR(20),
     email VARCHAR(254) NOT NULL UNIQUE,
-    date_registration TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    height_cm NUMERIC(5,2) CHECK (height_cm > 0),
+    weight_kg NUMERIC(5,2) CHECK (weight_kg > 0),
+    date_registration TIMESTAMPTZ NOT NULL
+       DEFAULT CURRENT_TIMESTAMP,
     date_last_login TIMESTAMPTZ
 );
 
