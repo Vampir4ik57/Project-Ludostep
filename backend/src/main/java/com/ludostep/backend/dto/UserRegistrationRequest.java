@@ -22,9 +22,14 @@ public record UserRegistrationRequest(
                 message = "Password must contain between 8 and 72 characters")
         String password,
 
+        @jakarta.validation.constraints.Past
         LocalDate birthDate,
 
-        @Size(max = 20, message = "Gender must not exceed 20 characters")
+        @jakarta.validation.constraints.Pattern(regexp = "Мужской|Женский")
         String gender
 ) {
+    @jakarta.validation.constraints.AssertTrue(message = "Password must not exceed 72 UTF-8 bytes")
+    public boolean isPasswordByteLengthValid() {
+        return password == null || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 72;
+    }
 }

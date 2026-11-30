@@ -34,6 +34,7 @@ public class User {
     @Column(name = "weight_kg", precision = 5, scale = 2)
     private BigDecimal weightKg;
 
+    @org.hibernate.annotations.Generated
     @Column(name = "date_registration",
             nullable = false,
             insertable = false,

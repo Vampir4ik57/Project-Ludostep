@@ -22,7 +22,7 @@ CREATE TABLE users (
     username VARCHAR(50) NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     birth_date DATE,
-    gender VARCHAR(20),
+    gender VARCHAR(20) CHECK (gender IN ('Мужской', 'Женский')),
     email VARCHAR(254) NOT NULL UNIQUE,
     height_cm NUMERIC(5,2) CHECK (height_cm > 0),
     weight_kg NUMERIC(5,2) CHECK (weight_kg > 0),

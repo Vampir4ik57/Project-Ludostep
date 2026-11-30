@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(UserController.class)
+@org.springframework.context.annotation.Import(com.ludostep.backend.config.SecurityConfig.class)
 class UserControllerTest {
 
     @Autowired
@@ -33,7 +34,7 @@ class UserControllerTest {
         when(userService.findById(1L))
                 .thenReturn(Optional.of(user));
 
-        mockMvc.perform(get("/api/users/1"))
+        mockMvc.perform(get("/api/users/1").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("1")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.username").value("TestUser"))
                 .andExpect(jsonPath("$.email").value("test@example.com"))
@@ -45,7 +46,29 @@ class UserControllerTest {
         when(userService.findById(999L))
                 .thenReturn(Optional.empty());
 
-        mockMvc.perform(get("/api/users/999"))
+        mockMvc.perform(get("/api/users/999").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("999")))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void anonymousCannotRead() throws Exception {
+        mockMvc.perform(get("/api/users/1/parameters")).andExpect(status().isUnauthorized());
+        org.mockito.Mockito.verifyNoInteractions(userService);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+        "{\"heightCm\":0,\"weightKg\":70,\"birthDate\":\"2000-01-01\",\"gender\":\"Мужской\"}",
+        "{\"heightCm\":180,\"weightKg\":-1,\"birthDate\":\"2000-01-01\",\"gender\":\"Мужской\"}",
+        "{\"heightCm\":180,\"weightKg\":70,\"birthDate\":\"2999-01-01\",\"gender\":\"Мужской\"}",
+        "{\"heightCm\":180,\"weightKg\":70,\"birthDate\":\"2000-01-01\",\"gender\":\"invalid\"}",
+        "{\"heightCm\":1000,\"weightKg\":70,\"birthDate\":\"2000-01-01\",\"gender\":\"Мужской\"}",
+        "{\"heightCm\":180.123,\"weightKg\":70,\"birthDate\":\"2000-01-01\",\"gender\":\"Мужской\"}", "{}"})
+    void invalidParametersRejected(String body) throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/users/1/parameters")
+                .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("1"))
+                .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
+        org.mockito.Mockito.verifyNoInteractions(userService);
     }
 }
