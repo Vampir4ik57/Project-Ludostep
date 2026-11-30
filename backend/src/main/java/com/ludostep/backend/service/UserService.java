@@ -6,6 +6,11 @@ import com.ludostep.backend.repository.UserRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.ludostep.backend.dto.UserParametersRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import com.ludostep.backend.dto.UserLoginRequest;
+import java.time.Instant;
 
 import java.util.Locale;
 import java.util.Optional;
@@ -55,6 +60,53 @@ public class UserService {
         );
         user.setBirthDate(request.birthDate());
         user.setGender(request.gender());
+
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public User updateParameters(
+            Long id,
+            UserParametersRequest request
+    ) {
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "User not found"
+                ));
+
+        user.setHeightCm(request.heightCm());
+        user.setWeightKg(request.weightKg());
+        user.setBirthDate(request.birthDate());
+        user.setGender(request.gender());
+
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public User login(UserLoginRequest request) {
+
+        String email = request.email()
+                .trim()
+                .toLowerCase(Locale.ROOT);
+
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Invalid email or password"
+                ));
+
+        if (!passwordEncoder.matches(
+                request.password(),
+                user.getPasswordHash()
+        )) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Invalid email or password"
+            );
+        }
+
+        user.setDateLastLogin(Instant.now());
 
         return userRepository.save(user);
     }

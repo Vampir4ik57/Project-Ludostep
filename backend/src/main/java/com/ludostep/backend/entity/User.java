@@ -3,6 +3,7 @@ package com.ludostep.backend.entity;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.math.BigDecimal;
 
 @Entity
 @Table(name = "users")
@@ -27,6 +28,13 @@ public class User {
     @Column(name = "gender", length = 20)
     private String gender;
 
+    @Column(name = "height_cm", precision = 5, scale = 2)
+    private BigDecimal heightCm;
+
+    @Column(name = "weight_kg", precision = 5, scale = 2)
+    private BigDecimal weightKg;
+
+    @org.hibernate.annotations.Generated
     @Column(name = "date_registration",
             nullable = false,
             insertable = false,
@@ -81,6 +89,22 @@ public class User {
 
     public void setGender(String gender) {
         this.gender = gender;
+    }
+
+    public BigDecimal getHeightCm() {
+        return heightCm;
+    }
+
+    public void setHeightCm(BigDecimal heightCm) {
+        this.heightCm = heightCm;
+    }
+
+    public BigDecimal getWeightKg() {
+        return weightKg;
+    }
+
+    public void setWeightKg(BigDecimal weightKg) {
+        this.weightKg = weightKg;
     }
 
     public Instant getDateRegistration() {
