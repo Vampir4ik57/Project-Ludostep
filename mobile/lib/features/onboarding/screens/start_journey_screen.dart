@@ -5,6 +5,7 @@ import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 import '../../../core/navigation/app_page_route.dart';
+import '../../home/screens/home_screen.dart';
 class StartJourneyScreen extends StatefulWidget
 {
   final String gender;
@@ -564,7 +565,17 @@ class _StartJourneyScreenState extends State<StartJourneyScreen>
       ],
     );
   }
+  // Переход на главную страницу.
+  void _startJourney()
+  {
+    Navigator.of(context).pushAndRemoveUntil(
+      AppPageRoute(
+        builder: (context) => const HomeScreen(),
+      ),
 
+      (route) => false,
+    );
+  }
   @override
   Widget build(BuildContext context)
   {
@@ -670,7 +681,7 @@ class _StartJourneyScreenState extends State<StartJourneyScreen>
 
                             icon: Icons.rocket_launch_rounded,
 
-                            onPressed: _showMessage,
+                            onPressed: _startJourney,
                           ),
 
                           const SizedBox(height: 14),

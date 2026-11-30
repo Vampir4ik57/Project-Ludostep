@@ -6,6 +6,7 @@ import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 import '../../profile/screens/profile_setup_screen.dart';
 import '../../../core/navigation/app_page_route.dart';
+import '../../home/screens/home_screen.dart';
 class AuthScreen extends StatefulWidget
 {
   const AuthScreen({super.key});
@@ -221,6 +222,7 @@ class _AuthScreenState extends State<AuthScreen>
       return;
     }
 
+    // Регистрация: переходим к настройке профиля.
     if (_isRegistering)
     {
       Navigator.of(context).push(
@@ -232,8 +234,13 @@ class _AuthScreenState extends State<AuthScreen>
       return;
     }
 
-    _showMessage(
-      'Вход будет доступен после подключения сервера.',
+    // Вход: сразу переходим на главную.
+    Navigator.of(context).pushAndRemoveUntil(
+      AppPageRoute(
+        builder: (context) => const HomeScreen(),
+      ),
+
+      (route) => false,
     );
   }
 
