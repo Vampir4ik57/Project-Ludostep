@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_client.dart';
+
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/primary_button.dart';
 import '../../../core/widgets/progress_bar.dart';
 import '../../profile/screens/profile_setup_screen.dart';
 import '../../../core/navigation/app_page_route.dart';
-import '../../home/screens/home_screen.dart';
 class AuthScreen extends StatefulWidget
 {
   const AuthScreen({super.key});
@@ -62,6 +63,7 @@ class _AuthScreenState extends State<AuthScreen>
   // Направление перехода.
   bool _fromRegistering = true;
   bool _targetRegistering = true;
+  bool _isSubmitting = false;
 
   @override
   void initState()
@@ -99,7 +101,7 @@ class _AuthScreenState extends State<AuthScreen>
   // Переключение между регистрацией и входом.
   void _switchMode(bool isRegistering)
   {
-    if (_isRegistering == isRegistering || _isTransitioning)
+    if (_isRegistering == isRegistering || _isTransitioning || _isSubmitting)
     {
       return;
     }
@@ -206,9 +208,9 @@ class _AuthScreenState extends State<AuthScreen>
   }
 
   // Обработка отправки формы.
-  void _handleSubmit()
+  Future<void> _handleSubmit() async
   {
-    if (_isTransitioning)
+    if (_isTransitioning || _isSubmitting)
     {
       return;
     }
@@ -222,26 +224,66 @@ class _AuthScreenState extends State<AuthScreen>
       return;
     }
 
-    // Регистрация: переходим к настройке профиля.
-    if (_isRegistering)
+    if (!_isRegistering)
     {
-      Navigator.of(context).push(
-        AppPageRoute(
-          builder: (context) => const ProfileSetupScreen(),
-        ),
+      _showMessage(
+        'Подключение входа в существующий аккаунт — следующий этап.',
       );
-
       return;
     }
 
-    // Вход: сразу переходим на главную.
-    Navigator.of(context).pushAndRemoveUntil(
-      AppPageRoute(
-        builder: (context) => const HomeScreen(),
-      ),
+    FocusScope.of(context).unfocus();
 
-      (route) => false,
-    );
+    setState(()
+    {
+      _isSubmitting = true;
+    });
+
+    try
+    {
+      final user = await ApiClient.instance.registerAndLogin(
+        username: _usernameController.text,
+        email: _emailController.text,
+        password: _registerPasswordController.text,
+      );
+
+      if (!mounted) return;
+
+      Navigator.of(context).push(
+        AppPageRoute(
+          builder: (context) => ProfileSetupScreen(
+            userId: user.id,
+          ),
+        ),
+      );
+    }
+    on ApiException catch (error)
+    {
+      if (mounted)
+      {
+        _showMessage(error.message);
+      }
+    }
+    catch (error, stackTrace)
+    {
+      debugPrint('Registration error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+
+      if (mounted)
+      {
+        _showMessage('Не удалось зарегистрироваться. Попробуйте ещё раз.');
+      }
+    }
+    finally
+    {
+      if (mounted)
+      {
+        setState(()
+        {
+          _isSubmitting = false;
+        });
+      }
+    }
   }
 
   // Восстановление пароля.
@@ -527,11 +569,13 @@ class _AuthScreenState extends State<AuthScreen>
   Widget _buildSubmitButton()
   {
     return PrimaryButton(
-      text: _isRegistering
-          ? 'Зарегистрироваться'
-          : 'Войти',
+      text: _isSubmitting
+          ? 'Создаём аккаунт...'
+          : _isRegistering
+              ? 'Зарегистрироваться'
+              : 'Войти',
 
-      onPressed: _handleSubmit,
+      onPressed: _isSubmitting ? null : _handleSubmit,
 
       backgroundColor: AppColors.primaryBlue,
 

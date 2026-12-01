@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_client.dart';
+
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/primary_button.dart';
@@ -8,7 +10,12 @@ import '../../onboarding/screens/start_journey_screen.dart';
 import '../../../core/navigation/app_page_route.dart';
 class ProfileSetupScreen extends StatefulWidget
 {
-  const ProfileSetupScreen({super.key});
+  final int userId;
+
+  const ProfileSetupScreen({
+    super.key,
+    required this.userId,
+  });
 
   @override
   State<ProfileSetupScreen> createState() => _ProfileSetupScreenState();
@@ -30,6 +37,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen>
 
   // Показывать ли ошибки заполнения.
   bool _showValidationErrors = false;
+  bool _isSaving = false;
 
   // Форматирование даты.
   String _formatDate(DateTime date)
@@ -131,9 +139,14 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen>
     }
   }
 
-  // Проверка заполнения профиля.
-  void _handleContinue()
+  // Проверка и сохранение профиля на сервере.
+  Future<void> _handleContinue() async
   {
+    if (_isSaving)
+    {
+      return;
+    }
+
     setState(()
     {
       _showValidationErrors = true;
@@ -151,16 +164,63 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen>
       return;
     }
 
-    Navigator.of(context).push(
-      AppPageRoute(
-        builder: (context) => StartJourneyScreen(
-          gender: _selectedGender!,
-          height: _height.round(),
-          weight: _weight.round(),
-          birthDate: _birthDate!,
+    FocusScope.of(context).unfocus();
+
+    setState(()
+    {
+      _isSaving = true;
+    });
+
+    try
+    {
+      await ApiClient.instance.updateParameters(
+        userId: widget.userId,
+        heightCm: _height,
+        weightKg: _weight,
+        birthDate: _birthDate!,
+        gender: _selectedGender!,
+      );
+
+      if (!mounted) return;
+
+      Navigator.of(context).push(
+        AppPageRoute(
+          builder: (context) => StartJourneyScreen(
+            gender: _selectedGender!,
+            height: _height.round(),
+            weight: _weight.round(),
+            birthDate: _birthDate!,
+          ),
         ),
-      ),
-    );
+      );
+    }
+    on ApiException catch (error)
+    {
+      if (mounted)
+      {
+        _showMessage(error.message);
+      }
+    }
+    catch (error, stackTrace)
+    {
+      debugPrint('Profile save error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+
+      if (mounted)
+      {
+        _showMessage('Не удалось сохранить профиль. Попробуйте ещё раз.');
+      }
+    }
+    finally
+    {
+      if (mounted)
+      {
+        setState(()
+        {
+          _isSaving = false;
+        });
+      }
+    }
   }
   // Заголовок секции.
   Widget _buildSectionTitle(
@@ -810,13 +870,17 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen>
 
                           // Продолжение.
                           PrimaryButton(
-                            text: 'Продолжить',
+                            text: _isSaving
+                                ? 'Сохраняем...'
+                                : 'Продолжить',
 
                             backgroundColor: AppColors.primaryBlue,
 
-                            icon: Icons.arrow_forward_rounded,
+                            icon: _isSaving
+                                ? Icons.cloud_upload_outlined
+                                : Icons.arrow_forward_rounded,
 
-                            onPressed: _handleContinue,
+                            onPressed: _isSaving ? null : _handleContinue,
                           ),
                         ],
                       ),
