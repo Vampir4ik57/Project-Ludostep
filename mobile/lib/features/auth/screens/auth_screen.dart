@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../home/screens/home_screen.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_background.dart';
@@ -224,14 +225,6 @@ class _AuthScreenState extends State<AuthScreen>
       return;
     }
 
-    if (!_isRegistering)
-    {
-      _showMessage(
-        'Подключение входа в существующий аккаунт — следующий этап.',
-      );
-      return;
-    }
-
     FocusScope.of(context).unfocus();
 
     setState(()
@@ -241,20 +234,45 @@ class _AuthScreenState extends State<AuthScreen>
 
     try
     {
-      final user = await ApiClient.instance.registerAndLogin(
-        username: _usernameController.text,
-        email: _emailController.text,
-        password: _registerPasswordController.text,
-      );
+      late final Widget destination;
+
+      if (_isRegistering)
+      {
+        final user = await ApiClient.instance.registerAndLogin(
+          username: _usernameController.text,
+          email: _emailController.text,
+          password: _registerPasswordController.text,
+        );
+
+        destination = ProfileSetupScreen(userId: user.id);
+      }
+      else
+      {
+        final user = await ApiClient.instance.login(
+          identifier: _loginController.text,
+          password: _loginPasswordController.text,
+        );
+
+        final restored = await ApiClient.instance.restoreSession();
+        if (restored == null)
+        {
+          throw const ApiException(
+            'Не удалось подтвердить сессию. Попробуйте войти ещё раз.',
+          );
+        }
+
+        destination = restored.profileCompleted
+            ? const HomeScreen()
+            : ProfileSetupScreen(userId: user.id);
+      }
 
       if (!mounted) return;
 
-      Navigator.of(context).push(
+      Navigator.of(context).pushAndRemoveUntil(
         AppPageRoute(
-          builder: (context) => ProfileSetupScreen(
-            userId: user.id,
-          ),
+          builder: (context) => destination,
         ),
+        (route) => false,
       );
     }
     on ApiException catch (error)
@@ -266,12 +284,12 @@ class _AuthScreenState extends State<AuthScreen>
     }
     catch (error, stackTrace)
     {
-      debugPrint('Registration error: $error');
+      debugPrint('Authentication request error: $error');
       debugPrintStack(stackTrace: stackTrace);
 
       if (mounted)
       {
-        _showMessage('Не удалось зарегистрироваться. Попробуйте ещё раз.');
+        _showMessage('Не удалось выполнить запрос. Попробуйте ещё раз.');
       }
     }
     finally
@@ -290,7 +308,7 @@ class _AuthScreenState extends State<AuthScreen>
   void _forgotPassword()
   {
     _showMessage(
-      'Восстановление пароля появится после подключения сервера.',
+      'Восстановление пароля пока не реализовано на сервере.',
     );
   }
 
@@ -425,19 +443,19 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
-  // Поле email или логина при входе.
+  // Поле email при входе: текущий backend ищет пользователя по email.
   Widget _buildLoginField()
   {
     return TextFormField(
       controller: _loginController,
 
-      keyboardType: TextInputType.text,
+      keyboardType: TextInputType.emailAddress,
       textInputAction: TextInputAction.next,
       textCapitalization: TextCapitalization.none,
 
       decoration: _inputDecoration(
-        'Email или логин',
-        'Введите email или никнейм',
+        'Email',
+        'Введите email аккаунта',
         Icons.person_outline,
       ),
 
@@ -445,7 +463,13 @@ class _AuthScreenState extends State<AuthScreen>
       {
         if (value == null || value.trim().isEmpty)
         {
-          return 'Введите email или логин';
+          return 'Введите email';
+        }
+
+        final emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+        if (!emailPattern.hasMatch(value.trim()))
+        {
+          return 'Введите корректный email';
         }
 
         return null;
@@ -570,7 +594,7 @@ class _AuthScreenState extends State<AuthScreen>
   {
     return PrimaryButton(
       text: _isSubmitting
-          ? 'Создаём аккаунт...'
+          ? (_isRegistering ? 'Создаём аккаунт...' : 'Входим...')
           : _isRegistering
               ? 'Зарегистрироваться'
               : 'Войти',

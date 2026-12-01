@@ -1,9 +1,6 @@
 
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Доступ к backend по сети -->
-    <uses-permission android:name="android.permission.INTERNET"/>
-
     <!-- Разрешение на распознавание физической активности -->
     <uses-permission
         android:name="android.permission.ACTIVITY_RECOGNITION"/>
@@ -32,7 +29,8 @@
     <application
         android:label="mobile"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false">
 
         <activity
             android:name=".MainActivity"

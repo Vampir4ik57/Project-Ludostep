@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:health/health.dart';
 
+import '../../../core/network/api_client.dart';
+import '../../onboarding/screens/welcome_screen.dart';
 import '../../step_tracking/services/health_client.dart';
 
 // ==============================================
@@ -58,6 +60,7 @@ class _HomeScreenState extends State<HomeScreen>
   int _stepsToday = 0;
   bool _isLoadingSteps = true;
   String? _stepsError;
+  bool _isLoggingOut = false;
 
   static const int _dailyGoal = 5000;
 
@@ -239,6 +242,206 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ),
       );
+  }
+
+  // Открывает сведения об аккаунте и кнопку выхода.
+  Future<void> _showAccountSheet() async
+  {
+    final user = ApiClient.instance.currentUser;
+    final username = user == null || user.username.trim().isEmpty
+        ? 'Пользователь'
+        : user.username;
+    final email = user?.email ?? '';
+
+    final shouldLogout = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetContext)
+      {
+        return SafeArea(
+          top: false,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(22, 12, 22, 22),
+            decoration: BoxDecoration(
+              color: _HomeColors.surface,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
+              border: Border.all(
+                color: _HomeColors.border.withValues(alpha: 0.9),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: _HomeColors.muted.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 22),
+                Row(
+                  children: [
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF1B4938),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.person_outline_rounded,
+                        color: _HomeColors.mintBright,
+                        size: 28,
+                      ),
+                    ),
+                    const SizedBox(width: 13),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Аккаунт',
+                            style: TextStyle(
+                              color: _HomeColors.secondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            username,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _HomeColors.text,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (email.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              email,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: _HomeColors.muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Divider(
+                  height: 1,
+                  color: _HomeColors.border.withValues(alpha: 0.75),
+                ),
+                const SizedBox(height: 15),
+                const Text(
+                  'Выход завершит текущую сессию на этом устройстве. '
+                  'Чтобы продолжить, потребуется снова войти в аккаунт.',
+                  style: TextStyle(
+                    color: _HomeColors.secondary,
+                    fontSize: 12,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  height: 48,
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.of(sheetContext).pop(true),
+                    icon: const Icon(Icons.logout_rounded, size: 19),
+                    label: const Text(
+                      'Выйти из аккаунта',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF75453D),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(13),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                TextButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(false),
+                  child: const Text(
+                    'Отмена',
+                    style: TextStyle(color: _HomeColors.secondary),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (shouldLogout == true && mounted) {
+      await _logout();
+    }
+  }
+
+  // Завершает серверную сессию, удаляет её с устройства и возвращает
+  // пользователя на начальный экран приложения.
+  Future<void> _logout() async
+  {
+    if (_isLoggingOut) return;
+
+    setState(() {
+      _isLoggingOut = true;
+    });
+
+    final messenger = ScaffoldMessenger.of(context);
+    String? warning;
+
+    try
+    {
+      await ApiClient.instance.logout();
+    }
+    catch (error, stackTrace)
+    {
+      debugPrint('Logout error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      warning = 'Локальная сессия удалена, но сервер не подтвердил выход. '
+          'Проверьте подключение к backend.';
+    }
+
+    if (!mounted) return;
+
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => const WelcomeScreen(),
+      ),
+      (route) => false,
+    );
+
+    if (warning != null)
+    {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(warning!),
+            backgroundColor: const Color(0xFF75453D),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      });
+    }
   }
 
   void _selectTab(int index)
@@ -758,7 +961,7 @@ class _HomeScreenState extends State<HomeScreen>
               },
               onProfilePressed: ()
               {
-                _selectTab(3);
+                _showAccountSheet();
               },
             ),
           ),

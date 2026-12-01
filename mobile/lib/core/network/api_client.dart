@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
 /// Клиент для работы с REST API Ludo-Step.
 ///
-/// На первом этапе хранит cookie сессии в памяти процесса приложения.
-/// Это позволяет проходить регистрацию и сохранять профиль в рамках
-/// текущего запуска. Постоянное хранение сессии будет добавлено отдельно.
+/// Хранит cookie серверной сессии в оперативной памяти и безопасном
+/// хранилище устройства, чтобы авторизация переживала перезапуск приложения.
 class ApiClient {
   ApiClient._();
 
@@ -23,6 +24,10 @@ class ApiClient {
     ..connectionTimeout = const Duration(seconds: 10);
 
   final Map<String, String> _cookies = <String, String>{};
+
+  static final FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+  static const String _sessionCookieKey = 'ludostep.session.jsessionid';
+  static const String _userIdKey = 'ludostep.session.user_id';
 
   String? _csrfToken;
   String _csrfHeaderName = 'X-CSRF-TOKEN';
@@ -87,7 +92,94 @@ class ApiClient {
 
     final user = LudoUser.fromJson(userJson);
     currentUser = user;
+    await _saveAuthenticatedSession(user);
     return user;
+  }
+
+  /// Восстанавливает сессию после запуска приложения.
+  ///
+  /// Сначала загружает JSESSIONID и ID пользователя из защищённого
+  /// хранилища, затем проверяет сессию на backend через защищённые GET.
+  /// При истёкшей/недействительной сессии локальные данные очищаются.
+  /// Сетевые ошибки не удаляют сохранённую сессию: приложение сможет
+  /// предложить повторить проверку, когда сервер станет доступен.
+  Future<RestoredSession?> restoreSession() async {
+    final savedCookie = await _secureStorage.read(key: _sessionCookieKey);
+    final savedUserId = await _secureStorage.read(key: _userIdKey);
+    final userId = int.tryParse(savedUserId ?? '');
+
+    if (savedCookie == null || savedCookie.isEmpty || userId == null) {
+      await clearSession();
+      return null;
+    }
+
+    _cookies
+      ..clear()
+      ..['JSESSIONID'] = savedCookie;
+    _csrfToken = null;
+    currentUser = null;
+
+    try {
+      final userJson = await _request(
+        method: 'GET',
+        path: '/api/users/$userId',
+      );
+      final user = LudoUser.fromJson(userJson);
+
+      if (user.id != userId) {
+        await clearSession();
+        return null;
+      }
+
+      final parametersJson = await _request(
+        method: 'GET',
+        path: '/api/users/$userId/parameters',
+      );
+
+      final profileCompleted =
+          parametersJson['heightCm'] != null &&
+          parametersJson['weightKg'] != null &&
+          parametersJson['birthDate'] != null &&
+          parametersJson['gender'] is String &&
+          (parametersJson['gender'] as String).isNotEmpty;
+
+      currentUser = user;
+      return RestoredSession(
+        user: user,
+        profileCompleted: profileCompleted,
+      );
+    } on ApiException catch (error) {
+      if (error.statusCode == 401 ||
+          error.statusCode == 403 ||
+          error.statusCode == 404) {
+        await clearSession();
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  /// Удаляет локальные данные авторизации.
+  Future<void> clearSession() async {
+    currentUser = null;
+    _cookies.clear();
+    _csrfToken = null;
+    await _secureStorage.delete(key: _sessionCookieKey);
+    await _secureStorage.delete(key: _userIdKey);
+  }
+
+  /// Завершает серверную сессию и очищает защищённое хранилище.
+  Future<void> logout() async {
+    try {
+      await _ensureCsrfToken();
+      await _request(
+        method: 'POST',
+        path: '/api/users/logout',
+        withCsrf: true,
+      );
+    } finally {
+      await clearSession();
+    }
   }
 
   /// Сохраняет физические параметры профиля текущего пользователя.
@@ -195,7 +287,7 @@ class ApiClient {
       }
 
       final response = await request.close().timeout(_requestTimeout);
-      _storeCookies(response.headers);
+      await _storeCookies(response.headers);
 
       final responseBody = await utf8.decoder
           .bind(response)
@@ -241,7 +333,7 @@ class ApiClient {
     }
   }
 
-  void _storeCookies(HttpHeaders headers) {
+  Future<void> _storeCookies(HttpHeaders headers) async {
     final setCookieHeaders = headers[HttpHeaders.setCookieHeader];
     if (setCookieHeaders == null) {
       return;
@@ -267,10 +359,37 @@ class ApiClient {
 
       if (deletesCookie) {
         _cookies.remove(name);
+        if (name == 'JSESSIONID') {
+          await _secureStorage.delete(key: _sessionCookieKey);
+        }
       } else {
         _cookies[name] = value;
+        if (name == 'JSESSIONID') {
+          await _secureStorage.write(
+            key: _sessionCookieKey,
+            value: value,
+          );
+        }
       }
     }
+  }
+
+  Future<void> _saveAuthenticatedSession(LudoUser user) async {
+    final sessionId = _cookies['JSESSIONID'];
+    if (sessionId == null || sessionId.isEmpty) {
+      throw const ApiException(
+        'Сервер не сохранил сессию. Попробуйте войти ещё раз.',
+      );
+    }
+
+    await _secureStorage.write(
+      key: _sessionCookieKey,
+      value: sessionId,
+    );
+    await _secureStorage.write(
+      key: _userIdKey,
+      value: user.id.toString(),
+    );
   }
 
   String _extractErrorMessage(String responseBody, int statusCode) {
@@ -353,6 +472,16 @@ class LudoUser {
       email: json['email'] as String? ?? '',
     );
   }
+}
+
+class RestoredSession {
+  final LudoUser user;
+  final bool profileCompleted;
+
+  const RestoredSession({
+    required this.user,
+    required this.profileCompleted,
+  });
 }
 
 class ApiException implements Exception {

@@ -44,53 +44,18 @@ class _StartJourneyScreenState extends State<StartJourneyScreen>
         : 'Женский';
   }
 
-  // Уведомление.
-  void _showMessage()
+  // Переход на главный экран после завершения знакомства с приложением.
+  void _startJourney()
   {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(
-                Icons.explore_outlined,
-                color: AppColors.mint,
-              ),
-
-              SizedBox(width: 12),
-
-              Expanded(
-                child: Text(
-                  'Отлично! Скоро здесь начнётся твоё путешествие.',
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-            ],
-          ),
-
-          backgroundColor: AppColors.cardBackground,
-          behavior: SnackBarBehavior.floating,
-
-          duration: const Duration(seconds: 4),
-
-          margin: const EdgeInsets.only(
-            left: 20,
-            right: 20,
-            bottom: 24,
-          ),
-
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-
-          elevation: 8,
-        ),
-      );
+    Navigator.of(context).pushAndRemoveUntil(
+      AppPageRoute(
+        builder: (context) => const HomeScreen(),
+      ),
+      (route) => false,
+    );
   }
+
+
 
   // Карточка профиля.
   Widget _buildProfileCard()
@@ -565,17 +530,7 @@ class _StartJourneyScreenState extends State<StartJourneyScreen>
       ],
     );
   }
-  // Переход на главную страницу.
-  void _startJourney()
-  {
-    Navigator.of(context).pushAndRemoveUntil(
-      AppPageRoute(
-        builder: (context) => const HomeScreen(),
-      ),
 
-      (route) => false,
-    );
-  }
   @override
   Widget build(BuildContext context)
   {
