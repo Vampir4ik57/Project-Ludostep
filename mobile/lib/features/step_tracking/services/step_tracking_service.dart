@@ -20,11 +20,12 @@ class StepTrackingService {
   }
 
   Future<DailySteps?> _readDay(int userId, DateTime start, DateTime end) async {
+    final readStartedAt = DateTime.now();
     final count = await source.readSteps(start, end);
     if (count == null || count < 0) return null;
     return repository.save(DailySteps(userId: userId,
       date: DailySteps.dateKey(start), count: count,
-      updatedAt: DateTime.now(), source: source.id));
+      updatedAt: readStartedAt, source: source.id));
   }
 
   Future<DailySteps> refreshToday(int userId, DateTime now) async {
@@ -49,7 +50,7 @@ class StepTrackingService {
     while (day.isBefore(today)) {
       final next = DateTime(day.year, day.month, day.day + 1);
       final cached = await repository.getDay(userId, DailySteps.dateKey(day));
-      if (cached == null || next == today) {
+      if (cached == null || cached.updatedAt.isBefore(next) || next == today) {
         if (await _readDay(userId, day, next) == null) complete = false;
       }
       day = next;

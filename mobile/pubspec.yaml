@@ -37,6 +37,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   health: ^13.3.2
   sqflite_sqlcipher: ^3.4.1
+  workmanager: ^0.10.9
   permission_handler: ^13.0.2
   flutter_secure_storage: ^11.2.0
 

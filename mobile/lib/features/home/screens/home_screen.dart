@@ -8,6 +8,7 @@ import 'dart:async';
 import '../../../core/network/api_client.dart';
 import '../../onboarding/screens/welcome_screen.dart';
 import '../../step_tracking/services/step_tracking_service.dart';
+import '../../step_tracking/services/background_step_service.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
@@ -65,6 +66,9 @@ class _HomeScreenState extends State<HomeScreen>
   );
   Timer? _stepTimer;
   bool _refreshingSteps = false;
+  bool _backgroundScheduled = false;
+  bool _backgroundChecked = false;
+  bool _configuringBackground = false;
   String? _lastStepHistoryDate;
   int? _lastStepHistoryUser;
   int _stepsToday = 0;
@@ -90,7 +94,7 @@ class _HomeScreenState extends State<HomeScreen>
     _stepTimer?.cancel();
 
     _stepTimer = Timer.periodic(
-      const Duration(seconds: 5),
+      const Duration(minutes: 1),
       (_) => _loadSteps(),
     );
   }
@@ -110,6 +114,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (state == AppLifecycleState.resumed)
     {
       _lastStepHistoryDate = null;
+      _backgroundScheduled = false;
+      _backgroundChecked = false;
       _loadSteps();
       _startStepTimer();
     } else {
@@ -122,7 +128,7 @@ class _HomeScreenState extends State<HomeScreen>
   // ==========================================
 
   Future<void> _loadSteps() async {
-    if (!mounted || _refreshingSteps) return;
+    if (!mounted || _refreshingSteps || _isLoggingOut) return;
     final userId = ApiClient.instance.currentUser?.id;
     if (userId == null) {
       setState(() { _isLoadingSteps = false; _stepsError = 'Нет пользователя'; });
@@ -142,6 +148,9 @@ class _HomeScreenState extends State<HomeScreen>
       final day = await _stepService.refreshToday(userId, now);
       if (!isCurrent()) return;
       setState(() { _stepsToday = day.count; _stepsError = null; });
+      if (!_backgroundChecked && !_configuringBackground) {
+        unawaited(_configureBackground(userId));
+      }
       final date = DailySteps.dateKey(now);
       if (_lastStepHistoryDate != date || _lastStepHistoryUser != userId) {
         try {
@@ -160,6 +169,33 @@ class _HomeScreenState extends State<HomeScreen>
     } finally {
       _refreshingSteps = false;
       if (mounted) setState(() { _isLoadingSteps = false; });
+    }
+  }
+
+  Future<void> _configureBackground(int userId, {bool request = false}) async {
+    if (_configuringBackground || _isLoggingOut) return;
+    _configuringBackground = true;
+    _backgroundChecked = true;
+    try {
+      // Ensure the encryption key and schema exist before starting another engine.
+      await _stepService.cachedToday(userId, DateTime.now());
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+      _backgroundScheduled = await BackgroundStepService.instance.enable(
+        userId, requestPermission: request,
+      );
+      if (_isLoggingOut && _backgroundScheduled) {
+        await BackgroundStepService.instance.cancel(userId);
+        _backgroundScheduled = false;
+      }
+      if (request && mounted) {
+        _showMessage(_backgroundScheduled
+            ? 'Фоновое обновление шагов включено'
+            : 'Фоновое чтение недоступно или не разрешено');
+      }
+    } catch (_) {
+      if (request && mounted) _showMessage('Не удалось включить фоновое чтение');
+    } finally {
+      _configuringBackground = false;
     }
   }
 
@@ -356,6 +392,16 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
                 const SizedBox(height: 18),
+                TextButton.icon(
+                  onPressed: () async {
+                    Navigator.of(sheetContext).pop(false);
+                    if (user != null) {
+                      await _configureBackground(user.id, request: true);
+                    }
+                  },
+                  icon: const Icon(Icons.directions_walk),
+                  label: const Text('Разрешить фоновое чтение шагов'),
+                ),
                 SizedBox(
                   height: 48,
                   child: FilledButton.icon(
@@ -405,6 +451,15 @@ class _HomeScreenState extends State<HomeScreen>
     });
 
     final messenger = ScaffoldMessenger.of(context);
+    final stepUserId = ApiClient.instance.currentUser?.id;
+    _stepTimer?.cancel();
+    if (stepUserId != null) {
+      try {
+        await BackgroundStepService.instance.cancel(stepUserId);
+      } catch (_) {
+        // The worker also verifies the persisted account before reading/writing.
+      }
+    }
     String? warning;
 
     try

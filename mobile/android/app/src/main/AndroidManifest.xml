@@ -9,6 +9,8 @@
     <uses-permission
         android:name="android.permission.health.READ_STEPS"/>
 
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"/>
+
     <!-- Доступ к Health Connect и обработчикам системных действий -->
     <queries>
 
