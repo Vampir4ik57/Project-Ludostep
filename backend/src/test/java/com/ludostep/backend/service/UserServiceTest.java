@@ -34,7 +34,7 @@ class UserServiceTest {
     @Test
     void findById_shouldReturnUser_whenUserExists() {
         User user = new User();
-        user.setUsername("TestUser");
+        user.setDisplayName("TestUser");
         user.setEmail("test@example.com");
         user.setPasswordHash("some-hash");
 
@@ -71,9 +71,6 @@ class UserServiceTest {
                 null
         );
 
-        when(userRepository.existsByUsername("Test User"))
-                .thenReturn(false);
-
         when(userRepository.existsByEmail("test@example.com"))
                 .thenReturn(false);
 
@@ -85,35 +82,12 @@ class UserServiceTest {
 
         User result = userService.register(request);
 
-        assertEquals("Test User", result.getUsername());
         assertEquals("Test User", result.getDisplayName());
         assertEquals("test@example.com", result.getEmail());
         assertEquals("bcrypt-hash", result.getPasswordHash());
 
         verify(passwordEncoder).encode("password123");
         verify(userRepository).save(any(User.class));
-    }
-
-    @Test
-    void register_shouldThrowException_whenUsernameAlreadyExists() {
-        UserRegistrationRequest request = new UserRegistrationRequest(
-                "Test User",
-                "test@example.com",
-                "password123",
-                null,
-                null
-        );
-
-        when(userRepository.existsByUsername("Test User"))
-                .thenReturn(true);
-
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> userService.register(request)
-        );
-
-        verify(userRepository, never()).save(any(User.class));
-        verify(passwordEncoder, never()).encode(anyString());
     }
 
     @Test
@@ -125,9 +99,6 @@ class UserServiceTest {
                 null,
                 null
         );
-
-        when(userRepository.existsByUsername("Another User"))
-                .thenReturn(false);
 
         when(userRepository.existsByEmail("test@example.com"))
                 .thenReturn(true);

@@ -28,33 +28,30 @@ class AccountManagementServiceTest {
     @Test
     void updateAccountTrimsFieldsAndNormalizesEmail() {
         User user = new User();
-        user.setUsername("old_login");
         user.setDisplayName("Old name");
         user.setEmail("old@example.com");
         when(userRepository.findById(7L)).thenReturn(Optional.of(user));
-        when(userRepository.existsByUsernameAndIdNot("new_login", 7L)).thenReturn(false);
         when(userRepository.existsByEmailAndIdNot("new@example.com", 7L)).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         User updated = userService.updateAccount(7L, new UpdateAccountRequest(
-                "  New Display  ", " new_login ", " NEW@EXAMPLE.COM "
+                "  New Display  ", " NEW@EXAMPLE.COM "
         ));
 
         assertEquals("New Display", updated.getDisplayName());
-        assertEquals("new_login", updated.getUsername());
         assertEquals("new@example.com", updated.getEmail());
         verify(userRepository).save(user);
     }
 
     @Test
-    void updateAccountRejectsTakenUsername() {
+    void updateAccountRejectsTakenEmail() {
         User user = new User();
         when(userRepository.findById(7L)).thenReturn(Optional.of(user));
-        when(userRepository.existsByUsernameAndIdNot("taken", 7L)).thenReturn(true);
+        when(userRepository.existsByEmailAndIdNot("new@example.com", 7L)).thenReturn(true);
 
         ResponseStatusException exception = assertThrows(ResponseStatusException.class, () ->
                 userService.updateAccount(7L, new UpdateAccountRequest(
-                        "Display", "taken", "new@example.com"
+                        "Display", "new@example.com"
                 ))
         );
 

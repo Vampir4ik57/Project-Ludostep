@@ -8,9 +8,9 @@ import java.time.LocalDate;
 
 public record UserRegistrationRequest(
 
-        @NotBlank(message = "Username is required")
-        @Size(max = 50, message = "Username must not exceed 50 characters")
-        String username,
+        @NotBlank(message = "Display name is required")
+        @Size(max = 50, message = "Display name must not exceed 50 characters")
+        String displayName,
 
         @NotBlank(message = "Email is required")
         @Email(message = "Email must be valid")
