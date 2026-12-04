@@ -32,7 +32,7 @@ class UserControllerTest {
     @Test
     void getUserById_shouldReturnUser_whenUserExists() throws Exception {
         User user = new User();
-        user.setUsername("TestUser");
+        user.setDisplayName("TestUser");
         user.setEmail("test@example.com");
 
         when(userService.findById(1L))
@@ -40,7 +40,7 @@ class UserControllerTest {
 
         mockMvc.perform(get("/api/users/1").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("1")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.username").value("TestUser"))
+                .andExpect(jsonPath("$.displayName").value("TestUser"))
                 .andExpect(jsonPath("$.email").value("test@example.com"))
                 .andExpect(jsonPath("$.passwordHash").doesNotExist());
     }
