@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SecurityConfigTest {
     @Autowired MockMvc mockMvc;
     @MockitoBean UserService userService;
+    @MockitoBean com.ludostep.backend.service.AvatarService avatarService;
 
     @Test void csrfEndpointIsPublic() throws Exception {
         mockMvc.perform(get("/api/users/csrf")).andExpect(status().isOk());
@@ -84,6 +85,28 @@ class SecurityConfigTest {
     @Test void authenticatedUserCannotUpdateAnotherUsersParameters() throws Exception {
         mockMvc.perform(put("/api/users/2/parameters").with(user("1")).with(csrf())
                 .contentType(MediaType.APPLICATION_JSON).content(validParameters()))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(userService);
+    }
+
+
+    @Test void anonymousCannotReadAvatar() throws Exception {
+        mockMvc.perform(get("/api/users/1/avatar")).andExpect(status().isUnauthorized());
+        verifyNoInteractions(avatarService);
+    }
+
+    @Test void anonymousCannotUploadAvatar() throws Exception {
+        mockMvc.perform(multipart("/api/users/1/avatar")
+                .file(new org.springframework.mock.web.MockMultipartFile("file", "avatar.png", "image/png", new byte[]{1, 2, 3}))
+                .with(csrf()))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(avatarService);
+    }
+
+    @Test void authenticatedUserCannotUpdateAnotherUsersAccount() throws Exception {
+        mockMvc.perform(put("/api/users/2/account").with(user("1")).with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"displayName\":\"Other\",\"username\":\"other_login\",\"email\":\"other@example.com\"}"))
                 .andExpect(status().isForbidden());
         verifyNoInteractions(userService);
     }

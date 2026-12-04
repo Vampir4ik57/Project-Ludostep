@@ -9,6 +9,10 @@ import org.springframework.web.bind.annotation.*;
 import com.ludostep.backend.dto.UserParametersRequest;
 import com.ludostep.backend.dto.UserParametersResponse;
 import com.ludostep.backend.dto.UserLoginRequest;
+import com.ludostep.backend.dto.UpdateAccountRequest;
+import com.ludostep.backend.dto.ChangePasswordRequest;
+import com.ludostep.backend.service.AvatarService;
+import com.ludostep.backend.service.AvatarStorageService;
 
 import java.net.URI;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,6 +23,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.multipart.MultipartFile;
+import java.util.Map;
 import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 
@@ -27,11 +35,16 @@ import java.util.List;
 public class UserController {
 
     private final UserService userService;
-
+    private final AvatarService avatarService;
     private final SecurityContextRepository securityContextRepository;
 
-    public UserController(UserService userService, SecurityContextRepository securityContextRepository) {
+    public UserController(
+            UserService userService,
+            AvatarService avatarService,
+            SecurityContextRepository securityContextRepository
+    ) {
         this.userService = userService;
+        this.avatarService = avatarService;
         this.securityContextRepository = securityContextRepository;
     }
 
@@ -90,6 +103,63 @@ public class UserController {
         return ResponseEntity.ok(
                 UserParametersResponse.from(user)
         );
+    }
+
+    @PutMapping("/{id}/account")
+    public ResponseEntity<UserResponse> updateAccount(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateAccountRequest request,
+            Authentication authentication
+    ) {
+        requireOwner(id, authentication);
+        return ResponseEntity.ok(UserResponse.from(userService.updateAccount(id, request)));
+    }
+
+    @PutMapping("/{id}/password")
+    public ResponseEntity<Void> changePassword(
+            @PathVariable Long id,
+            @Valid @RequestBody ChangePasswordRequest request,
+            Authentication authentication
+    ) {
+        requireOwner(id, authentication);
+        userService.changePassword(id, request);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping(value = "/{id}/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, String>> uploadAvatar(
+            @PathVariable Long id,
+            @RequestParam("file") MultipartFile file,
+            Authentication authentication
+    ) {
+        requireOwner(id, authentication);
+        String avatarUrl = avatarService.upload(id, file);
+        return ResponseEntity.ok(Map.of("avatarUrl", avatarUrl));
+    }
+
+    @GetMapping(value = "/{id}/avatar", produces = {"image/jpeg", "image/png"})
+    public ResponseEntity<byte[]> getAvatar(
+            @PathVariable Long id,
+            Authentication authentication
+    ) {
+        requireOwner(id, authentication);
+        AvatarStorageService.AvatarContent avatar = avatarService.read(id);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(avatar.contentType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=300")
+                .body(avatar.bytes());
+    }
+
+    @DeleteMapping("/{id}/avatar")
+    public ResponseEntity<Void> deleteAvatar(
+            @PathVariable Long id,
+            Authentication authentication
+    ) {
+        requireOwner(id, authentication);
+        avatarService.delete(id);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/login")

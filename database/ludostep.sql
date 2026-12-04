@@ -20,6 +20,8 @@ BEGIN;
 CREATE TABLE users (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     username VARCHAR(50) NOT NULL UNIQUE,
+    display_name VARCHAR(50) NOT NULL,
+    avatar_storage_key VARCHAR(255),
     password_hash TEXT NOT NULL,
     birth_date DATE,
     gender VARCHAR(20) CHECK (gender IN ('Мужской', 'Женский')),

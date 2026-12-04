@@ -12,6 +12,7 @@ import java.util.Optional;
 
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -24,6 +25,9 @@ class UserControllerTest {
 
     @MockitoBean
     private UserService userService;
+
+    @MockitoBean
+    private com.ludostep.backend.service.AvatarService avatarService;
 
     @Test
     void getUserById_shouldReturnUser_whenUserExists() throws Exception {
@@ -39,6 +43,26 @@ class UserControllerTest {
                 .andExpect(jsonPath("$.username").value("TestUser"))
                 .andExpect(jsonPath("$.email").value("test@example.com"))
                 .andExpect(jsonPath("$.passwordHash").doesNotExist());
+    }
+
+    @Test
+    void ownerCanDeleteAvatar() throws Exception {
+        mockMvc.perform(delete("/api/users/1/avatar")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("1"))
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
+                .andExpect(status().isNoContent());
+
+        org.mockito.Mockito.verify(avatarService).delete(1L);
+    }
+
+    @Test
+    void userCannotDeleteAnotherUsersAvatar() throws Exception {
+        mockMvc.perform(delete("/api/users/1/avatar")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("2"))
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
+                .andExpect(status().isForbidden());
+
+        org.mockito.Mockito.verifyNoInteractions(avatarService);
     }
 
     @Test

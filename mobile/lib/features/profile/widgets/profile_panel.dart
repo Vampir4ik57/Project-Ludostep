@@ -2,20 +2,36 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_client.dart';
 import '../screens/personal_data_panel.dart';
+import 'profile_avatar.dart';
+
+/// Результат операции из вложенного экрана профиля.
+class ProfilePanelFeedback {
+  const ProfilePanelFeedback({
+    required this.message,
+    this.isError = false,
+  });
+
+  final String message;
+  final bool isError;
+}
 
 /// Выезжающая справа панель профиля Ludo-Step.
 ///
-/// Панель возвращает null при закрытии, название раздела при выборе пункта
-/// или строку `logout` после подтверждения выхода.
+/// Панель возвращает null при закрытии, название раздела при выборе пункта,
+/// строку `logout` после подтверждения выхода или ProfilePanelFeedback
+/// после завершения операции на экране личных данных.
 class ProfilePanel extends StatelessWidget {
   const ProfilePanel({
     super.key,
+    required this.displayName,
     required this.username,
     required this.email,
     required this.stepsToday,
   });
 
+  final String displayName;
   final String username;
   final String email;
   final int stepsToday;
@@ -168,7 +184,8 @@ class ProfilePanel extends StatelessWidget {
   }
 
   Widget _buildPlayerCard() {
-    final safeName = username.trim().isEmpty ? 'Игрок Ludo-Step' : username.trim();
+    final safeName = displayName.trim().isEmpty ? 'Игрок Ludo-Step' : displayName.trim();
+    final safeUsername = username.trim().isEmpty ? 'player' : username.trim();
 
     return Container(
       decoration: BoxDecoration(
@@ -205,25 +222,13 @@ class ProfilePanel extends StatelessWidget {
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          Container(
-                            width: 62,
-                            height: 62,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: const Color(0xFF103E2F),
-                              border: Border.all(color: _mint, width: 2),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: _mint.withValues(alpha: 0.13),
-                                  blurRadius: 12,
-                                ),
-                              ],
-                            ),
-                            child: const Icon(
-                              Icons.person_outline_rounded,
-                              color: _mintSoft,
-                              size: 37,
-                            ),
+                          ProfileAvatar(
+                            userId: ApiClient.instance.currentUser?.id,
+                            size: 62,
+                            borderColor: _mint,
+                            backgroundColor: const Color(0xFF103E2F),
+                            iconColor: _mintSoft,
+                            borderWidth: 2,
                           ),
                           Positioned(
                             right: -1,
@@ -273,7 +278,7 @@ class ProfilePanel extends StatelessWidget {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              '@$safeName',
+                              '@$safeUsername',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -553,8 +558,8 @@ class ProfilePanel extends StatelessWidget {
     }
   }
 
-  void _showPersonalData(BuildContext context) {
-    showGeneralDialog<void>(
+  Future<void> _showPersonalData(BuildContext context) async {
+    final result = await showGeneralDialog<PersonalDataPanelResult>(
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Закрыть личные данные',
@@ -575,6 +580,7 @@ class ProfilePanel extends StatelessWidget {
                 width: panelWidth,
                 height: panelHeight,
                 child: PersonalDataPanel(
+                  displayName: displayName,
                   username: username,
                   email: email,
                 ),
@@ -601,6 +607,15 @@ class ProfilePanel extends StatelessWidget {
         );
       },
     );
+
+    if (result != null && context.mounted) {
+      Navigator.of(context).pop(
+        ProfilePanelFeedback(
+          message: result.message,
+          isError: result.isError,
+        ),
+      );
+    }
   }
 
   void _openSection(BuildContext context, String section) {

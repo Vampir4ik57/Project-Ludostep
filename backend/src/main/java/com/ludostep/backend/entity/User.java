@@ -16,6 +16,12 @@ public class User {
     @Column(name = "username", nullable = false, unique = true, length = 50)
     private String username;
 
+    @Column(name = "display_name", nullable = false, length = 50)
+    private String displayName;
+
+    @Column(name = "avatar_storage_key", length = 255)
+    private String avatarStorageKey;
+
     @Column(name = "email", nullable = false, unique = true, length = 254)
     private String email;
 
@@ -47,6 +53,13 @@ public class User {
     public User() {
     }
 
+    @PrePersist
+    private void initializeDisplayName() {
+        if (displayName == null || displayName.isBlank()) {
+            displayName = username;
+        }
+    }
+
     public Long getId() {
         return id;
     }
@@ -57,6 +70,22 @@ public class User {
 
     public void setUsername(String username) {
         this.username = username;
+    }
+
+    public String getDisplayName() {
+        return displayName;
+    }
+
+    public void setDisplayName(String displayName) {
+        this.displayName = displayName;
+    }
+
+    public String getAvatarStorageKey() {
+        return avatarStorageKey;
+    }
+
+    public void setAvatarStorageKey(String avatarStorageKey) {
+        this.avatarStorageKey = avatarStorageKey;
     }
 
     public String getEmail() {

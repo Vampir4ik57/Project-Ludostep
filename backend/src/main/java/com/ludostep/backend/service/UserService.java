@@ -1,6 +1,8 @@
 package com.ludostep.backend.service;
 
 import com.ludostep.backend.dto.UserRegistrationRequest;
+import com.ludostep.backend.dto.UpdateAccountRequest;
+import com.ludostep.backend.dto.ChangePasswordRequest;
 import com.ludostep.backend.entity.User;
 import com.ludostep.backend.repository.UserRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -54,6 +56,7 @@ public class UserService {
         User user = new User();
 
         user.setUsername(username);
+        user.setDisplayName(username);
         user.setEmail(email);
         user.setPasswordHash(
                 passwordEncoder.encode(request.password())
@@ -81,6 +84,46 @@ public class UserService {
         user.setGender(request.gender());
 
         return userRepository.save(user);
+    }
+
+    @Transactional
+    public User updateAccount(Long id, UpdateAccountRequest request) {
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "User not found"));
+
+        String displayName = request.displayName().trim();
+        String username = request.username().trim();
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+
+        if (userRepository.existsByUsernameAndIdNot(username, id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Username is already taken");
+        }
+        if (userRepository.existsByEmailAndIdNot(email, id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email is already registered");
+        }
+
+        user.setDisplayName(displayName);
+        user.setUsername(username);
+        user.setEmail(email);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public void changePassword(Long id, ChangePasswordRequest request) {
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "User not found"));
+
+        if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Current password is incorrect");
+        }
+        if (passwordEncoder.matches(request.newPassword(), user.getPasswordHash())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "New password must be different");
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        userRepository.save(user);
     }
 
     @Transactional

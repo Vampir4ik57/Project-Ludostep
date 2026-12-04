@@ -23,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class UserValidationAdditionalTest {
     @Autowired MockMvc mockMvc;
     @MockitoBean UserService userService;
+    @MockitoBean com.ludostep.backend.service.AvatarService avatarService;
 
     @ParameterizedTest
     @ValueSource(strings = {

@@ -86,6 +86,7 @@ class UserServiceTest {
         User result = userService.register(request);
 
         assertEquals("Test User", result.getUsername());
+        assertEquals("Test User", result.getDisplayName());
         assertEquals("test@example.com", result.getEmail());
         assertEquals("bcrypt-hash", result.getPasswordHash());
 

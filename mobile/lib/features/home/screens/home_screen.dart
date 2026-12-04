@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
@@ -47,7 +48,7 @@ class HomeScreen extends StatefulWidget
 }
 
 class _HomeScreenState extends State<HomeScreen>
-    with WidgetsBindingObserver
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin
 {
   // 0 — задания, 1 — колесо, 2 — главная,
   // 3 — награды, 4 — карта.
@@ -62,6 +63,9 @@ class _HomeScreenState extends State<HomeScreen>
   bool _isLoadingSteps = true;
   String? _stepsError;
   bool _isLoggingOut = false;
+  late final AnimationController _operationFeedbackController;
+  OverlayEntry? _operationFeedbackEntry;
+  Timer? _operationFeedbackTimer;
 
   static const int _dailyGoal = 5000;
 
@@ -73,6 +77,10 @@ class _HomeScreenState extends State<HomeScreen>
   {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _operationFeedbackController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 430),
+    );
     _loadSteps();
   }
 
@@ -80,6 +88,10 @@ class _HomeScreenState extends State<HomeScreen>
   void dispose()
   {
     WidgetsBinding.instance.removeObserver(this);
+    _operationFeedbackTimer?.cancel();
+    _operationFeedbackEntry?.remove();
+    _operationFeedbackEntry = null;
+    _operationFeedbackController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -245,6 +257,113 @@ class _HomeScreenState extends State<HomeScreen>
       );
   }
 
+  void _showOperationFeedback(String message, {bool isError = false})
+  {
+    final backgroundColor = isError
+        ? const Color(0xFFD95F58)
+        : const Color(0xFF45D5A0);
+    final foregroundColor = isError
+        ? Colors.white
+        : const Color(0xFF073023);
+    final icon = isError
+        ? Icons.error_outline_rounded
+        : Icons.check_circle_outline_rounded;
+
+    // Replace a previous notice cleanly if another operation finishes quickly.
+    _operationFeedbackTimer?.cancel();
+    _operationFeedbackEntry?.remove();
+    _operationFeedbackEntry = null;
+    _operationFeedbackController
+      ..stop()
+      ..reset();
+
+    final slideAnimation = Tween<Offset>(
+      begin: Offset.zero,
+      end: const Offset(1.25, 0),
+    ).animate(
+      CurvedAnimation(
+        parent: _operationFeedbackController,
+        curve: Curves.easeInCubic,
+      ),
+    );
+    final fadeAnimation = Tween<double>(
+      begin: 1,
+      end: 0.12,
+    ).animate(
+      CurvedAnimation(
+        parent: _operationFeedbackController,
+        curve: Curves.easeInCubic,
+      ),
+    );
+
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (overlayContext) {
+        final bottomInset = MediaQuery.viewPaddingOf(overlayContext).bottom;
+        return Positioned(
+          left: 16,
+          right: 16,
+          bottom: bottomInset + 76,
+          child: IgnorePointer(
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 430),
+                child: SlideTransition(
+                  position: slideAnimation,
+                  child: FadeTransition(
+                    opacity: fadeAnimation,
+                    child: Material(
+                      color: backgroundColor,
+                      elevation: 4,
+                      borderRadius: BorderRadius.circular(13),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 13,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(icon, color: foregroundColor, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                message,
+                                style: TextStyle(
+                                  color: foregroundColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    _operationFeedbackEntry = entry;
+    Overlay.of(context, rootOverlay: true).insert(entry);
+
+    _operationFeedbackTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted || !identical(_operationFeedbackEntry, entry)) return;
+
+      _operationFeedbackController.forward().whenCompleteOrCancel(() {
+        if (!mounted || !identical(_operationFeedbackEntry, entry)) return;
+        entry.remove();
+        _operationFeedbackEntry = null;
+        _operationFeedbackController.reset();
+      });
+    });
+  }
+
   // Открывает профиль выезжающей панелью справа.
   Future<void> _showProfilePanel() async
   {
@@ -252,9 +371,12 @@ class _HomeScreenState extends State<HomeScreen>
     final username = user == null || user.username.trim().isEmpty
         ? 'Пользователь'
         : user.username.trim();
+    final displayName = user == null || user.displayName.trim().isEmpty
+        ? username
+        : user.displayName.trim();
     final email = user?.email ?? '';
 
-    final result = await showGeneralDialog<String>(
+    final result = await showGeneralDialog<Object?>(
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Закрыть профиль',
@@ -276,6 +398,7 @@ class _HomeScreenState extends State<HomeScreen>
                 width: panelWidth,
                 height: panelHeight,
                 child: ProfilePanel(
+                  displayName: displayName,
                   username: username,
                   email: email,
                   stepsToday: _stepsToday,
@@ -311,7 +434,11 @@ class _HomeScreenState extends State<HomeScreen>
     {
       await _logout();
     }
-    else if (result != null)
+    else if (result is ProfilePanelFeedback)
+    {
+      _showOperationFeedback(result.message, isError: result.isError);
+    }
+    else if (result is String)
     {
       _showMessage('Раздел «$result» добавим на следующем этапе.');
     }
