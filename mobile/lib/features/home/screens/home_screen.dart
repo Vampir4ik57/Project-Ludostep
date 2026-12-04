@@ -9,6 +9,7 @@ import 'package:health/health.dart';
 import '../../../core/network/api_client.dart';
 import '../../onboarding/screens/welcome_screen.dart';
 import '../../profile/widgets/profile_panel.dart';
+import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
 import '../../profile/services/walk_reminder_notification_service.dart';
 import '../../step_tracking/services/health_client.dart';
@@ -70,6 +71,7 @@ class _HomeScreenState extends State<HomeScreen>
   Timer? _operationFeedbackTimer;
 
   int _dailyGoal = GoalsReminderSettings().dailyStepGoal;
+  String _distanceUnit = 'km';
 
   double get _progress =>
       (_stepsToday / _dailyGoal).clamp(0.0, 1.0).toDouble();
@@ -85,6 +87,7 @@ class _HomeScreenState extends State<HomeScreen>
     );
     _loadSteps();
     _loadDailyGoal();
+    _loadAppSettings();
   }
 
   @override
@@ -105,6 +108,31 @@ class _HomeScreenState extends State<HomeScreen>
     if (state == AppLifecycleState.resumed)
     {
       _loadSteps();
+    }
+  }
+
+  Future<void> _loadAppSettings() async
+  {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) return;
+
+    try
+    {
+      final preferences =
+          await AppSettingsPreferencesStore.instance.load(userId);
+      if (!mounted) return;
+      if (_distanceUnit != preferences.distanceUnit)
+      {
+        setState(()
+        {
+          _distanceUnit = preferences.distanceUnit;
+        });
+      }
+    }
+    catch (error, stackTrace)
+    {
+      debugPrint('App settings restore error: $error');
+      debugPrintStack(stackTrace: stackTrace);
     }
   }
 
@@ -270,7 +298,14 @@ class _HomeScreenState extends State<HomeScreen>
 
   // Временные приблизительные показатели.
   int get _calories => (_stepsToday * 0.048).round();
-  String get _distance => (_stepsToday / 1200).toStringAsFixed(1);
+  String get _distance
+  {
+    final kilometers = _stepsToday / 1200;
+    final value = _distanceUnit == 'mi' ? kilometers * 0.621371 : kilometers;
+    return value.toStringAsFixed(1);
+  }
+
+  String get _distanceUnitLabel => _distanceUnit == 'mi' ? 'ми' : 'км';
   int get _activeMinutes => (_stepsToday / 91).round();
 
   // ==========================================
@@ -476,6 +511,7 @@ class _HomeScreenState extends State<HomeScreen>
     else if (result is ProfilePanelFeedback)
     {
       await _loadDailyGoal();
+      await _loadAppSettings();
       if (!mounted) return;
       _showOperationFeedback(result.message, isError: result.isError);
     }
@@ -634,7 +670,7 @@ class _HomeScreenState extends State<HomeScreen>
         _buildMetricCard(
           icon: Icons.location_on_rounded,
           value: _isLoadingSteps ? '—' : _distance,
-          unit: 'км',
+          unit: _distanceUnitLabel,
         ),
         const SizedBox(width: 8),
         _buildMetricCard(

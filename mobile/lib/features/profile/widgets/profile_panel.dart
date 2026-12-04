@@ -6,6 +6,8 @@ import '../../../core/network/api_client.dart';
 import '../screens/personal_data_panel.dart';
 import '../screens/goals_reminders_panel.dart';
 import '../screens/notifications_panel.dart';
+import '../screens/app_settings_panel.dart';
+import '../screens/help_support_panel.dart';
 import 'profile_avatar.dart';
 
 /// Результат операции из вложенного экрана профиля.
@@ -130,13 +132,13 @@ class ProfilePanel extends StatelessWidget {
                         icon: Icons.settings_outlined,
                         title: 'Настройки приложения',
                         subtitle: 'Предпочтения и конфигурация',
-                        onTap: () => _openSection(context, 'Настройки приложения'),
+                        onTap: () => _showAppSettings(context),
                       ),
                       _ProfileMenuItem(
                         icon: Icons.help_outline_rounded,
                         title: 'Помощь и поддержка',
                         subtitle: 'Вопросы и обратная связь',
-                        onTap: () => _openSection(context, 'Помощь и поддержка'),
+                        onTap: () => _showHelpSupport(context),
                       ),
                     ]),
                     const SizedBox(height: 13),
@@ -676,6 +678,62 @@ class ProfilePanel extends StatelessWidget {
     }
   }
 
+  Future<void> _showAppSettings(BuildContext context) async {
+    final result = await showGeneralDialog<AppSettingsPanelResult>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Закрыть настройки приложения',
+      barrierColor: Colors.black.withValues(alpha: 0.58),
+      transitionDuration: const Duration(milliseconds: 340),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final safePadding = MediaQuery.paddingOf(dialogContext);
+        final panelWidth = math.min(screenSize.width * 0.81, 390.0);
+        final availableHeight = screenSize.height - safePadding.vertical - 64;
+        final panelHeight = math.min(availableHeight, 590.0);
+
+        return SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: SizedBox(
+                width: panelWidth,
+                height: panelHeight,
+                child: const AppSettingsPanel(),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+
+    if (result != null && context.mounted) {
+      Navigator.of(context).pop(
+        ProfilePanelFeedback(
+          message: result.message,
+          isError: result.isError,
+        ),
+      );
+    }
+  }
+
   Future<void> _showNotifications(BuildContext context) async {
     final result = await showGeneralDialog<NotificationsPanelResult>(
       context: context,
@@ -698,6 +756,62 @@ class ProfilePanel extends StatelessWidget {
                 width: panelWidth,
                 height: panelHeight,
                 child: const NotificationsPanel(),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+
+    if (result != null && context.mounted) {
+      Navigator.of(context).pop(
+        ProfilePanelFeedback(
+          message: result.message,
+          isError: result.isError,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showHelpSupport(BuildContext context) async {
+    final result = await showGeneralDialog<HelpSupportPanelResult>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Закрыть помощь и поддержку',
+      barrierColor: Colors.black.withValues(alpha: 0.58),
+      transitionDuration: const Duration(milliseconds: 340),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final safePadding = MediaQuery.paddingOf(dialogContext);
+        final panelWidth = math.min(screenSize.width * 0.81, 390.0);
+        final availableHeight = screenSize.height - safePadding.vertical - 64;
+        final panelHeight = math.min(availableHeight, 690.0);
+
+        return SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: SizedBox(
+                width: panelWidth,
+                height: panelHeight,
+                child: const HelpSupportPanel(),
               ),
             ),
           ),
