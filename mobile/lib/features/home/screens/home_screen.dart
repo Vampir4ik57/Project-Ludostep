@@ -9,6 +9,8 @@ import 'package:health/health.dart';
 import '../../../core/network/api_client.dart';
 import '../../onboarding/screens/welcome_screen.dart';
 import '../../profile/widgets/profile_panel.dart';
+import '../../profile/services/goals_reminder_settings.dart';
+import '../../profile/services/walk_reminder_notification_service.dart';
 import '../../step_tracking/services/health_client.dart';
 
 // ==============================================
@@ -67,7 +69,7 @@ class _HomeScreenState extends State<HomeScreen>
   OverlayEntry? _operationFeedbackEntry;
   Timer? _operationFeedbackTimer;
 
-  static const int _dailyGoal = 5000;
+  int _dailyGoal = GoalsReminderSettings().dailyStepGoal;
 
   double get _progress =>
       (_stepsToday / _dailyGoal).clamp(0.0, 1.0).toDouble();
@@ -82,6 +84,7 @@ class _HomeScreenState extends State<HomeScreen>
       duration: const Duration(milliseconds: 430),
     );
     _loadSteps();
+    _loadDailyGoal();
   }
 
   @override
@@ -102,6 +105,42 @@ class _HomeScreenState extends State<HomeScreen>
     if (state == AppLifecycleState.resumed)
     {
       _loadSteps();
+    }
+  }
+
+  Future<void> _loadDailyGoal() async
+  {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) return;
+
+    try
+    {
+      final settings = await GoalsReminderSettingsStore.instance.load(userId);
+      if (!mounted) return;
+      if (_dailyGoal != settings.dailyStepGoal)
+      {
+        setState(()
+        {
+          _dailyGoal = settings.dailyStepGoal;
+        });
+      }
+
+      // Восстанавливаем расписание текущего пользователя после запуска приложения
+      // или переключения аккаунта. Разрешение повторно не запрашивается.
+      try
+      {
+        await WalkReminderNotificationService.instance.apply(settings);
+      }
+      catch (notificationError, notificationStackTrace)
+      {
+        debugPrint('Walk reminder restore error: $notificationError');
+        debugPrintStack(stackTrace: notificationStackTrace);
+      }
+    }
+    catch (error, stackTrace)
+    {
+      debugPrint('Daily goal loading error: $error');
+      debugPrintStack(stackTrace: stackTrace);
     }
   }
 
@@ -436,6 +475,8 @@ class _HomeScreenState extends State<HomeScreen>
     }
     else if (result is ProfilePanelFeedback)
     {
+      await _loadDailyGoal();
+      if (!mounted) return;
       _showOperationFeedback(result.message, isError: result.isError);
     }
     else if (result is String)
@@ -456,6 +497,16 @@ class _HomeScreenState extends State<HomeScreen>
 
     final messenger = ScaffoldMessenger.of(context);
     String? warning;
+
+    try
+    {
+      await WalkReminderNotificationService.instance.cancelAll();
+    }
+    catch (error, stackTrace)
+    {
+      debugPrint('Walk reminder cancellation error during logout: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
 
     try
     {
@@ -999,6 +1050,7 @@ class _HomeScreenState extends State<HomeScreen>
               expandedCircleSize: expandedCircle,
               collapsedCircleSize: collapsedCircle,
               steps: _stepsToday,
+              dailyGoal: _dailyGoal,
               isLoading: _isLoadingSteps,
               date: _getTodayDate(),
               shortDate: _getShortDate(),
@@ -1866,6 +1918,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
   final double expandedCircleSize;
   final double collapsedCircleSize;
   final int steps;
+  final int dailyGoal;
   final bool isLoading;
   final String date;
   final String shortDate;
@@ -1879,6 +1932,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
     required this.expandedCircleSize,
     required this.collapsedCircleSize,
     required this.steps,
+    required this.dailyGoal,
     required this.isLoading,
     required this.date,
     required this.shortDate,
@@ -1943,6 +1997,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
                   child: _StepsRing(
                     size: circleSize,
                     steps: steps,
+                    dailyGoal: dailyGoal,
                     isLoading: isLoading,
                     date: date,
                     shortDate: shortDate,
@@ -1963,6 +2018,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
     return oldDelegate.expandedCircleSize != expandedCircleSize ||
         oldDelegate.collapsedCircleSize != collapsedCircleSize ||
         oldDelegate.steps != steps ||
+        oldDelegate.dailyGoal != dailyGoal ||
         oldDelegate.isLoading != isLoading ||
         oldDelegate.date != date ||
         oldDelegate.shortDate != shortDate ||
@@ -2146,6 +2202,7 @@ class _StepsRing extends StatelessWidget
 {
   final double size;
   final int steps;
+  final int dailyGoal;
   final bool isLoading;
   final String date;
   final String shortDate;
@@ -2154,6 +2211,7 @@ class _StepsRing extends StatelessWidget
   const _StepsRing({
     required this.size,
     required this.steps,
+    required this.dailyGoal,
     required this.isLoading,
     required this.date,
     required this.shortDate,
@@ -2197,7 +2255,7 @@ class _StepsRing extends StatelessWidget
       height: size,
       child: CustomPaint(
         painter: _StepsRingPainter(
-          progress: (steps / 5000).clamp(0.0, 1.0).toDouble(),
+          progress: (steps / dailyGoal).clamp(0.0, 1.0).toDouble(),
           strokeWidth: strokeWidth,
         ),
         child: Center(

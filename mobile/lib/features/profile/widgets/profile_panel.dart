@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
 import '../screens/personal_data_panel.dart';
+import '../screens/goals_reminders_panel.dart';
+import '../screens/notifications_panel.dart';
 import 'profile_avatar.dart';
 
 /// Результат операции из вложенного экрана профиля.
@@ -21,7 +23,7 @@ class ProfilePanelFeedback {
 ///
 /// Панель возвращает null при закрытии, название раздела при выборе пункта,
 /// строку `logout` после подтверждения выхода или ProfilePanelFeedback
-/// после завершения операции на экране личных данных.
+/// после завершения операций во вложенных разделах.
 class ProfilePanel extends StatelessWidget {
   const ProfilePanel({
     super.key,
@@ -116,13 +118,13 @@ class ProfilePanel extends StatelessWidget {
                         icon: Icons.track_changes_rounded,
                         title: 'Цели и напоминания',
                         subtitle: 'Дневная цель и расписание',
-                        onTap: () => _openSection(context, 'Цели и напоминания'),
+                        onTap: () => _showGoalsReminders(context),
                       ),
                       _ProfileMenuItem(
                         icon: Icons.notifications_none_rounded,
                         title: 'Уведомления',
-                        subtitle: 'Напоминания об активности',
-                        onTap: () => _openSection(context, 'Уведомления'),
+                        subtitle: 'Активность, награды и события',
+                        onTap: () => _showNotifications(context),
                       ),
                       _ProfileMenuItem(
                         icon: Icons.settings_outlined,
@@ -584,6 +586,118 @@ class ProfilePanel extends StatelessWidget {
                   username: username,
                   email: email,
                 ),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+
+    if (result != null && context.mounted) {
+      Navigator.of(context).pop(
+        ProfilePanelFeedback(
+          message: result.message,
+          isError: result.isError,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showGoalsReminders(BuildContext context) async {
+    final result = await showGeneralDialog<GoalsRemindersPanelResult>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Закрыть цели и напоминания',
+      barrierColor: Colors.black.withValues(alpha: 0.58),
+      transitionDuration: const Duration(milliseconds: 340),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final safePadding = MediaQuery.paddingOf(dialogContext);
+        final panelWidth = math.min(screenSize.width * 0.81, 390.0);
+        final availableHeight = screenSize.height - safePadding.vertical - 64;
+        final panelHeight = math.min(availableHeight, 690.0);
+
+        return SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: SizedBox(
+                width: panelWidth,
+                height: panelHeight,
+                child: const GoalsRemindersPanel(),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+
+    if (result != null && context.mounted) {
+      Navigator.of(context).pop(
+        ProfilePanelFeedback(
+          message: result.message,
+          isError: result.isError,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showNotifications(BuildContext context) async {
+    final result = await showGeneralDialog<NotificationsPanelResult>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Закрыть уведомления',
+      barrierColor: Colors.black.withValues(alpha: 0.58),
+      transitionDuration: const Duration(milliseconds: 340),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final safePadding = MediaQuery.paddingOf(dialogContext);
+        final panelWidth = math.min(screenSize.width * 0.81, 390.0);
+        final availableHeight = screenSize.height - safePadding.vertical - 64;
+        final panelHeight = math.min(availableHeight, 590.0);
+
+        return SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: SizedBox(
+                width: panelWidth,
+                height: panelHeight,
+                child: const NotificationsPanel(),
               ),
             ),
           ),
