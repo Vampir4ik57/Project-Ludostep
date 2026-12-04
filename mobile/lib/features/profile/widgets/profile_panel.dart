@@ -1,0 +1,740 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../screens/personal_data_panel.dart';
+
+/// Выезжающая справа панель профиля Ludo-Step.
+///
+/// Панель возвращает null при закрытии, название раздела при выборе пункта
+/// или строку `logout` после подтверждения выхода.
+class ProfilePanel extends StatelessWidget {
+  const ProfilePanel({
+    super.key,
+    required this.username,
+    required this.email,
+    required this.stepsToday,
+  });
+
+  final String username;
+  final String email;
+  final int stepsToday;
+
+  static const Color _background = Color(0xFF08271E);
+  static const Color _surface = Color(0xFF10382B);
+  static const Color _surfaceLight = Color(0xFF164333);
+  static const Color _mint = Color(0xFF45D5A0);
+  static const Color _mintSoft = Color(0xFF8AE8C2);
+  static const Color _text = Color(0xFFF0F7F2);
+  static const Color _secondary = Color(0xFFA8C1B5);
+  static const Color _muted = Color(0xFF78998B);
+  static const Color _border = Color(0xFF285A45);
+  static const Color _danger = Color(0xFFE17064);
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(26),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF0B3024), Color(0xFF08271E), Color(0xFF071F18)],
+          ),
+          border: Border.all(color: _border.withValues(alpha: 0.95)),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.38),
+              blurRadius: 28,
+              offset: const Offset(-8, 8),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(25),
+          child: Column(
+            children: [
+              _buildHeader(context),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(13, 3, 13, 16),
+                  physics: const BouncingScrollPhysics(),
+                  children: [
+                    _buildPlayerCard(),
+                    const SizedBox(height: 17),
+                    _buildSectionHeading('ВНЕШНИЙ ВИД'),
+                    const SizedBox(height: 8),
+                    _buildMenuCard([
+                      _ProfileMenuItem(
+                        icon: Icons.circle_outlined,
+                        title: 'Рамка аватара',
+                        subtitle: 'Лесная энергия',
+                        onTap: () => _openSection(context, 'Рамка аватара'),
+                      ),
+                      _ProfileMenuItem(
+                        icon: Icons.workspace_premium_outlined,
+                        title: 'Титул',
+                        subtitle: 'Следопыт неизведанного',
+                        onTap: () => _openSection(context, 'Титулы'),
+                      ),
+                      _ProfileMenuItem(
+                        icon: Icons.image_outlined,
+                        title: 'Фон профиля',
+                        subtitle: 'Стандартное оформление',
+                        onTap: () => _openSection(context, 'Фоны профиля'),
+                      ),
+                    ]),
+                    const SizedBox(height: 17),
+                    _buildSectionHeading('НАСТРОЙКИ'),
+                    const SizedBox(height: 8),
+                    _buildMenuCard([
+                      _ProfileMenuItem(
+                        icon: Icons.person_outline_rounded,
+                        title: 'Личные данные',
+                        subtitle: 'Имя, аватар и данные аккаунта',
+                        onTap: () => _showPersonalData(context),
+                      ),
+                      _ProfileMenuItem(
+                        icon: Icons.track_changes_rounded,
+                        title: 'Цели и напоминания',
+                        subtitle: 'Дневная цель и расписание',
+                        onTap: () => _openSection(context, 'Цели и напоминания'),
+                      ),
+                      _ProfileMenuItem(
+                        icon: Icons.notifications_none_rounded,
+                        title: 'Уведомления',
+                        subtitle: 'Напоминания об активности',
+                        onTap: () => _openSection(context, 'Уведомления'),
+                      ),
+                      _ProfileMenuItem(
+                        icon: Icons.settings_outlined,
+                        title: 'Настройки приложения',
+                        subtitle: 'Предпочтения и конфигурация',
+                        onTap: () => _openSection(context, 'Настройки приложения'),
+                      ),
+                      _ProfileMenuItem(
+                        icon: Icons.help_outline_rounded,
+                        title: 'Помощь и поддержка',
+                        subtitle: 'Вопросы и обратная связь',
+                        onTap: () => _openSection(context, 'Помощь и поддержка'),
+                      ),
+                    ]),
+                    const SizedBox(height: 13),
+                    _buildLogoutButton(context),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(17, 12, 12, 10),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'ПРОФИЛЬ',
+              style: TextStyle(
+                color: _secondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.15,
+              ),
+            ),
+          ),
+          Material(
+            color: const Color(0xFF1B4938),
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => Navigator.of(context).pop(),
+              child: const SizedBox(
+                width: 34,
+                height: 34,
+                child: Icon(Icons.close_rounded, color: _secondary, size: 19),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlayerCard() {
+    final safeName = username.trim().isEmpty ? 'Игрок Ludo-Step' : username.trim();
+
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: _border.withValues(alpha: 0.85)),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(17),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(painter: _ProfileCoverPainter()),
+            ),
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      const Color(0xFF061B14).withValues(alpha: 0.55),
+                      const Color(0xFF0A3023).withValues(alpha: 0.76),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 13, 12, 11),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Container(
+                            width: 62,
+                            height: 62,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: const Color(0xFF103E2F),
+                              border: Border.all(color: _mint, width: 2),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: _mint.withValues(alpha: 0.13),
+                                  blurRadius: 12,
+                                ),
+                              ],
+                            ),
+                            child: const Icon(
+                              Icons.person_outline_rounded,
+                              color: _mintSoft,
+                              size: 37,
+                            ),
+                          ),
+                          Positioned(
+                            right: -1,
+                            bottom: 0,
+                            child: Container(
+                              width: 21,
+                              height: 21,
+                              decoration: BoxDecoration(
+                                color: _mint,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: _background, width: 2),
+                              ),
+                              child: const Icon(
+                                Icons.edit_rounded,
+                                color: Color(0xFF073023),
+                                size: 11,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              safeName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: _text,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            const Text(
+                              'Следопыт неизведанного',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: _mintSoft,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '@$safeName',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: _secondary,
+                                fontSize: 10,
+                              ),
+                            ),
+                            if (email.trim().isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                email.trim(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _muted,
+                                  fontSize: 8,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ProfileStat(
+                          value: _formatNumber(stepsToday),
+                          label: 'Шагов сегодня',
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      const Expanded(
+                        child: _ProfileStat(value: '—', label: 'Дней активности'),
+                      ),
+                      const SizedBox(width: 7),
+                      const Expanded(
+                        child: _ProfileStat(value: '—', label: 'Макс. серия'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeading(String title) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Text(
+        title,
+        style: const TextStyle(
+          color: _muted,
+          fontSize: 9,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.0,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMenuCard(List<_ProfileMenuItem> items) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _surface.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: _border.withValues(alpha: 0.56)),
+      ),
+      child: Column(
+        children: [
+          for (var index = 0; index < items.length; index++) ...[
+            _buildMenuRow(items[index]),
+            if (index != items.length - 1)
+              Padding(
+                padding: const EdgeInsets.only(left: 48, right: 12),
+                child: Divider(
+                  height: 1,
+                  thickness: 0.7,
+                  color: _border.withValues(alpha: 0.35),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMenuRow(_ProfileMenuItem item) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(13),
+        onTap: item.onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 27,
+                child: Icon(item.icon, color: _mint, size: 20),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _text,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      item.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: _muted, fontSize: 9),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: _muted,
+                size: 20,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLogoutButton(BuildContext context) {
+    return Material(
+      color: const Color(0xFF102E25),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _confirmLogout(context),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _danger.withValues(alpha: 0.18)),
+          ),
+          child: const Row(
+            children: [
+              Icon(Icons.logout_rounded, color: _danger, size: 19),
+              SizedBox(width: 10),
+              Text(
+                'Выйти из аккаунта',
+                style: TextStyle(
+                  color: _danger,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Spacer(),
+              Icon(Icons.chevron_right_rounded, color: _danger, size: 19),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmLogout(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.66),
+      builder: (dialogContext) {
+        return Dialog(
+          backgroundColor: const Color(0xFF0B3025),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(21),
+            side: BorderSide(color: _border.withValues(alpha: 0.85)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 22, 18, 17),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 45,
+                  height: 45,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF164333),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.person_outline_rounded,
+                    color: _mintSoft,
+                    size: 25,
+                  ),
+                ),
+                const SizedBox(height: 13),
+                const Text(
+                  'Выйти из аккаунта?',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: _text,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                const Text(
+                  'Вы сможете войти снова в любое время.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: _secondary,
+                    fontSize: 11,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 19),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 43,
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(false),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _mintSoft,
+                            side: BorderSide(color: _border.withValues(alpha: 0.8)),
+                            backgroundColor: _surfaceLight,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                          ),
+                          child: const Text('Остаться', style: TextStyle(fontSize: 11)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: SizedBox(
+                        height: 43,
+                        child: FilledButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(true),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _danger,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                          ),
+                          child: const Text('Выйти', style: TextStyle(fontSize: 11)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (confirmed == true && context.mounted) {
+      Navigator.of(context).pop('logout');
+    }
+  }
+
+  void _showPersonalData(BuildContext context) {
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Закрыть личные данные',
+      barrierColor: Colors.black.withValues(alpha: 0.58),
+      transitionDuration: const Duration(milliseconds: 340),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final safePadding = MediaQuery.paddingOf(dialogContext);
+        final panelWidth = math.min(screenSize.width * 0.81, 390.0);
+        final availableHeight = screenSize.height - safePadding.vertical - 64;
+        final panelHeight = math.min(availableHeight, 690.0);
+
+        return SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: SizedBox(
+                width: panelWidth,
+                height: panelHeight,
+                child: PersonalDataPanel(
+                  username: username,
+                  email: email,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+
+  void _openSection(BuildContext context, String section) {
+    Navigator.of(context).pop(section);
+  }
+
+  String _formatNumber(int number) {
+    final value = number.toString();
+    final result = StringBuffer();
+    for (var index = 0; index < value.length; index++) {
+      if (index > 0 && (value.length - index) % 3 == 0) {
+        result.write(' ');
+      }
+      result.write(value[index]);
+    }
+    return result.toString();
+  }
+}
+
+class _ProfileStat extends StatelessWidget {
+  const _ProfileStat({required this.value, required this.label});
+
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 47),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A2B21).withValues(alpha: 0.82),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: const Color(0xFF39745A).withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: const TextStyle(
+                color: Color(0xFF77E4B7),
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Color(0xFFA8C1B5), fontSize: 8),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileMenuItem {
+  const _ProfileMenuItem({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+}
+
+class _ProfileCoverPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    final basePaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFF153F30), Color(0xFF0A281E), Color(0xFF183D2D)],
+      ).createShader(bounds);
+    canvas.drawRect(bounds, basePaint);
+
+    final ridgePaint = Paint()
+      ..color = const Color(0xFF4F8867).withValues(alpha: 0.27)
+      ..style = PaintingStyle.fill;
+    final backRidge = Path()
+      ..moveTo(0, size.height * 0.55)
+      ..cubicTo(size.width * 0.18, size.height * 0.20,
+          size.width * 0.28, size.height * 0.38,
+          size.width * 0.43, size.height * 0.48)
+      ..cubicTo(size.width * 0.60, size.height * 0.10,
+          size.width * 0.76, size.height * 0.28,
+          size.width, size.height * 0.40)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(backRidge, ridgePaint);
+
+    final frontPaint = Paint()
+      ..color = const Color(0xFF061A13).withValues(alpha: 0.48);
+    final frontRidge = Path()
+      ..moveTo(0, size.height * 0.78)
+      ..cubicTo(size.width * 0.23, size.height * 0.52,
+          size.width * 0.42, size.height * 0.92,
+          size.width * 0.62, size.height * 0.66)
+      ..cubicTo(size.width * 0.78, size.height * 0.48,
+          size.width * 0.90, size.height * 0.70,
+          size.width, size.height * 0.60)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(frontRidge, frontPaint);
+
+    final contourPaint = Paint()
+      ..color = const Color(0xFF9AD8B5).withValues(alpha: 0.12)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8;
+    for (var index = 0; index < 3; index++) {
+      final path = Path()
+        ..moveTo(size.width * (0.50 + index * 0.07), size.height * 0.08)
+        ..cubicTo(size.width * 0.72, size.height * 0.18 + index * 5,
+            size.width * 0.88, size.height * 0.03 + index * 9,
+            size.width * 1.05, size.height * 0.17 + index * 12);
+      canvas.drawPath(path, contourPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ProfileCoverPainter oldDelegate) => false;
+}

@@ -182,6 +182,16 @@ class ApiClient {
     }
   }
 
+  /// Загружает физические параметры профиля пользователя.
+  Future<UserParameters> getParameters({required int userId}) async {
+    final response = await _request(
+      method: 'GET',
+      path: '/api/users/$userId/parameters',
+    );
+
+    return UserParameters.fromJson(response);
+  }
+
   /// Сохраняет физические параметры профиля текущего пользователя.
   Future<void> updateParameters({
     required int userId,
@@ -211,6 +221,56 @@ class ApiClient {
         'gender': normalizedGender,
       },
     );
+  }
+
+  /// Синхронизирует итоговое количество шагов за календарный день.
+  ///
+  /// Backend выполняет UPSERT по паре user_id + step_date, поэтому повторная
+  /// отправка того же дневного итога обновляет запись, а не начисляет шаги
+  /// повторно.
+  Future<DailyStepsSyncResult> syncDailySteps({
+    required DateTime stepDate,
+    required int stepCount,
+  }) async {
+    if (stepCount < 0 || stepCount > 250000) {
+      throw const ApiException(
+        'Количество шагов должно быть в диапазоне от 0 до 250 000.',
+      );
+    }
+
+    await _ensureCsrfToken();
+
+    final response = await _request(
+      method: 'PUT',
+      path: '/api/steps/daily',
+      withCsrf: true,
+      body: <String, dynamic>{
+        'stepDate': _formatDate(stepDate),
+        'stepCount': stepCount,
+      },
+    );
+
+    return DailyStepsSyncResult.fromJson(response);
+  }
+
+  /// Получает сохранённый сервером итог шагов за указанный день.
+  Future<DailyStepsSyncResult?> getDailySteps({
+    required DateTime stepDate,
+  }) async {
+    final date = _formatDate(stepDate);
+
+    try {
+      final response = await _request(
+        method: 'GET',
+        path: '/api/steps/daily?stepDate=$date',
+      );
+      return DailyStepsSyncResult.fromJson(response);
+    } on ApiException catch (error) {
+      if (error.statusCode == 404) {
+        return null;
+      }
+      rethrow;
+    }
   }
 
   Future<void> _ensureCsrfToken() async {
@@ -470,6 +530,68 @@ class LudoUser {
       id: id,
       username: json['username'] as String? ?? '',
       email: json['email'] as String? ?? '',
+    );
+  }
+}
+
+class DailyStepsSyncResult {
+  final DateTime stepDate;
+  final int stepCount;
+  final DateTime? syncedAt;
+
+  const DailyStepsSyncResult({
+    required this.stepDate,
+    required this.stepCount,
+    required this.syncedAt,
+  });
+
+  factory DailyStepsSyncResult.fromJson(Map<String, dynamic> json) {
+    final rawDate = json['stepDate'];
+    final rawCount = json['stepCount'];
+    final rawSyncedAt = json['syncedAt'];
+
+    if (rawDate is! String || rawCount is! num) {
+      throw const ApiException(
+        'Сервер вернул некорректную статистику шагов.',
+      );
+    }
+
+    return DailyStepsSyncResult(
+      stepDate: DateTime.parse(rawDate),
+      stepCount: rawCount.toInt(),
+      syncedAt: rawSyncedAt is String
+          ? DateTime.tryParse(rawSyncedAt)
+          : null,
+    );
+  }
+}
+
+class UserParameters {
+  final double? heightCm;
+  final double? weightKg;
+  final DateTime? birthDate;
+  final String? gender;
+
+  const UserParameters({
+    required this.heightCm,
+    required this.weightKg,
+    required this.birthDate,
+    required this.gender,
+  });
+
+  factory UserParameters.fromJson(Map<String, dynamic> json) {
+    final rawHeight = json['heightCm'];
+    final rawWeight = json['weightKg'];
+    final rawBirthDate = json['birthDate'];
+    final rawGender = json['gender'];
+
+    return UserParameters(
+      heightCm: rawHeight is num ? rawHeight.toDouble() : double.tryParse('$rawHeight'),
+      weightKg: rawWeight is num ? rawWeight.toDouble() : double.tryParse('$rawWeight'),
+      birthDate: rawBirthDate is String ? DateTime.tryParse(rawBirthDate) : null,
+      gender: rawGender is String && rawGender.trim().isNotEmpty
+          ? rawGender.trim()
+          : null,
     );
   }
 }
