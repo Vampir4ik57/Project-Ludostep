@@ -4,11 +4,14 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
 import '../screens/personal_data_panel.dart';
+import '../screens/appearance_panel.dart';
+import '../services/appearance_preferences.dart';
 import '../screens/goals_reminders_panel.dart';
 import '../screens/notifications_panel.dart';
 import '../screens/app_settings_panel.dart';
 import '../screens/help_support_panel.dart';
 import 'profile_avatar.dart';
+import 'profile_background_painter.dart';
 
 /// Результат операции из вложенного экрана профиля.
 class ProfilePanelFeedback {
@@ -26,7 +29,7 @@ class ProfilePanelFeedback {
 /// Панель возвращает null при закрытии, название раздела при выборе пункта,
 /// строку `logout` после подтверждения выхода или ProfilePanelFeedback
 /// после завершения операций во вложенных разделах.
-class ProfilePanel extends StatelessWidget {
+class ProfilePanel extends StatefulWidget {
   const ProfilePanel({
     super.key,
     required this.displayName,
@@ -39,6 +42,49 @@ class ProfilePanel extends StatelessWidget {
   final String username;
   final String email;
   final int stepsToday;
+
+  @override
+  State<ProfilePanel> createState() => _ProfilePanelState();
+}
+
+class _ProfilePanelState extends State<ProfilePanel> {
+  AppearancePreferences _appearancePreferences = const AppearancePreferences();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAppearancePreferences();
+  }
+
+  Future<void> _loadAppearancePreferences() async {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) return;
+
+    try {
+      final loaded = await AppearancePreferencesStore.instance.load(userId);
+      if (!mounted) return;
+      setState(() => _appearancePreferences = loaded);
+    } catch (error, stackTrace) {
+      debugPrint('Appearance preferences load error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
+  String get _selectedFrameName => switch (_appearancePreferences.frameId) {
+        'bronze' => 'Бронза',
+        _ => 'Лесная энергия',
+      };
+
+  String get _selectedTitleName => switch (_appearancePreferences.titleId) {
+        'novice_conqueror' => 'Покоритель новичков',
+        'distant_wanderer' => 'Странник дальних земель',
+        _ => 'Следопыт неизведанного',
+      };
+
+  String get _selectedBackgroundName => switch (_appearancePreferences.backgroundId) {
+        'moonlit_night' => 'Лунная ночь',
+        _ => 'Лесная долина',
+      };
 
   static const Color _background = Color(0xFF08271E);
   static const Color _surface = Color(0xFF10382B);
@@ -90,20 +136,20 @@ class ProfilePanel extends StatelessWidget {
                       _ProfileMenuItem(
                         icon: Icons.circle_outlined,
                         title: 'Рамка аватара',
-                        subtitle: 'Лесная энергия',
-                        onTap: () => _openSection(context, 'Рамка аватара'),
+                        subtitle: _selectedFrameName,
+                        onTap: () => _showAppearance(context, AppearanceCategory.avatarFrames),
                       ),
                       _ProfileMenuItem(
                         icon: Icons.workspace_premium_outlined,
                         title: 'Титул',
-                        subtitle: 'Следопыт неизведанного',
-                        onTap: () => _openSection(context, 'Титулы'),
+                        subtitle: _selectedTitleName,
+                        onTap: () => _showAppearance(context, AppearanceCategory.titles),
                       ),
                       _ProfileMenuItem(
                         icon: Icons.image_outlined,
                         title: 'Фон профиля',
-                        subtitle: 'Стандартное оформление',
-                        onTap: () => _openSection(context, 'Фоны профиля'),
+                        subtitle: _selectedBackgroundName,
+                        onTap: () => _showAppearance(context, AppearanceCategory.backgrounds),
                       ),
                     ]),
                     const SizedBox(height: 17),
@@ -188,8 +234,8 @@ class ProfilePanel extends StatelessWidget {
   }
 
   Widget _buildPlayerCard() {
-    final safeName = displayName.trim().isEmpty ? 'Игрок Ludo-Step' : displayName.trim();
-    final safeUsername = username.trim().isEmpty ? 'player' : username.trim();
+    final safeName = widget.displayName.trim().isEmpty ? 'Игрок Ludo-Step' : widget.displayName.trim();
+    final safeUsername = widget.username.trim().isEmpty ? 'player' : widget.username.trim();
 
     return Container(
       decoration: BoxDecoration(
@@ -201,7 +247,7 @@ class ProfilePanel extends StatelessWidget {
         child: Stack(
           children: [
             Positioned.fill(
-              child: CustomPaint(painter: _ProfileCoverPainter()),
+              child: CustomPaint(painter: ProfileBackgroundPainter(styleId: _appearancePreferences.backgroundId)),
             ),
             Positioned.fill(
               child: DecoratedBox(
@@ -229,7 +275,9 @@ class ProfilePanel extends StatelessWidget {
                           ProfileAvatar(
                             userId: ApiClient.instance.currentUser?.id,
                             size: 62,
-                            borderColor: _mint,
+                            borderColor: _appearancePreferences.frameId == 'bronze'
+                                ? const Color(0xFFD9A96E)
+                                : _mint,
                             backgroundColor: const Color(0xFF103E2F),
                             iconColor: _mintSoft,
                             borderWidth: 2,
@@ -270,8 +318,8 @@ class ProfilePanel extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 3),
-                            const Text(
-                              'Следопыт неизведанного',
+                            Text(
+                              _selectedTitleName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -290,10 +338,10 @@ class ProfilePanel extends StatelessWidget {
                                 fontSize: 10,
                               ),
                             ),
-                            if (email.trim().isNotEmpty) ...[
+                            if (widget.email.trim().isNotEmpty) ...[
                               const SizedBox(height: 2),
                               Text(
-                                email.trim(),
+                                widget.email.trim(),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
@@ -312,7 +360,7 @@ class ProfilePanel extends StatelessWidget {
                     children: [
                       Expanded(
                         child: _ProfileStat(
-                          value: _formatNumber(stepsToday),
+                          value: _formatNumber(widget.stepsToday),
                           label: 'Шагов сегодня',
                         ),
                       ),
@@ -584,9 +632,9 @@ class ProfilePanel extends StatelessWidget {
                 width: panelWidth,
                 height: panelHeight,
                 child: PersonalDataPanel(
-                  displayName: displayName,
-                  username: username,
-                  email: email,
+                  displayName: widget.displayName,
+                  username: widget.username,
+                  email: widget.email,
                 ),
               ),
             ),
@@ -846,8 +894,64 @@ class ProfilePanel extends StatelessWidget {
     }
   }
 
-  void _openSection(BuildContext context, String section) {
-    Navigator.of(context).pop(section);
+  Future<void> _showAppearance(
+    BuildContext context,
+    AppearanceCategory category,
+  ) async {
+    final result = await showGeneralDialog<AppearancePanelResult>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Закрыть раздел внешнего вида',
+      barrierColor: Colors.black.withValues(alpha: 0.58),
+      transitionDuration: const Duration(milliseconds: 340),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final safePadding = MediaQuery.paddingOf(dialogContext);
+        final panelWidth = math.min(screenSize.width * 0.81, 390.0);
+        final availableHeight = screenSize.height - safePadding.vertical - 64;
+        final panelHeight = math.min(availableHeight, 690.0);
+
+        return SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: SizedBox(
+                width: panelWidth,
+                height: panelHeight,
+                child: AppearancePanel(category: category),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+
+    if (result != null && context.mounted) {
+      await _loadAppearancePreferences();
+      if (!context.mounted) return;
+      Navigator.of(context).pop(
+        ProfilePanelFeedback(
+          message: result.message,
+          isError: result.isError,
+        ),
+      );
+    }
   }
 
   String _formatNumber(int number) {
@@ -921,63 +1025,3 @@ class _ProfileMenuItem {
   final VoidCallback onTap;
 }
 
-class _ProfileCoverPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bounds = Offset.zero & size;
-    final basePaint = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF153F30), Color(0xFF0A281E), Color(0xFF183D2D)],
-      ).createShader(bounds);
-    canvas.drawRect(bounds, basePaint);
-
-    final ridgePaint = Paint()
-      ..color = const Color(0xFF4F8867).withValues(alpha: 0.27)
-      ..style = PaintingStyle.fill;
-    final backRidge = Path()
-      ..moveTo(0, size.height * 0.55)
-      ..cubicTo(size.width * 0.18, size.height * 0.20,
-          size.width * 0.28, size.height * 0.38,
-          size.width * 0.43, size.height * 0.48)
-      ..cubicTo(size.width * 0.60, size.height * 0.10,
-          size.width * 0.76, size.height * 0.28,
-          size.width, size.height * 0.40)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(backRidge, ridgePaint);
-
-    final frontPaint = Paint()
-      ..color = const Color(0xFF061A13).withValues(alpha: 0.48);
-    final frontRidge = Path()
-      ..moveTo(0, size.height * 0.78)
-      ..cubicTo(size.width * 0.23, size.height * 0.52,
-          size.width * 0.42, size.height * 0.92,
-          size.width * 0.62, size.height * 0.66)
-      ..cubicTo(size.width * 0.78, size.height * 0.48,
-          size.width * 0.90, size.height * 0.70,
-          size.width, size.height * 0.60)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(frontRidge, frontPaint);
-
-    final contourPaint = Paint()
-      ..color = const Color(0xFF9AD8B5).withValues(alpha: 0.12)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.8;
-    for (var index = 0; index < 3; index++) {
-      final path = Path()
-        ..moveTo(size.width * (0.50 + index * 0.07), size.height * 0.08)
-        ..cubicTo(size.width * 0.72, size.height * 0.18 + index * 5,
-            size.width * 0.88, size.height * 0.03 + index * 9,
-            size.width * 1.05, size.height * 0.17 + index * 12);
-      canvas.drawPath(path, contourPaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _ProfileCoverPainter oldDelegate) => false;
-}
