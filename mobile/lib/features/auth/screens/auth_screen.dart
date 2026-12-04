@@ -28,7 +28,7 @@ class _AuthScreenState extends State<AuthScreen>
       GlobalKey<FormState>();
 
   // Контроллеры регистрации.
-  final TextEditingController _usernameController =
+  final TextEditingController _displayNameController =
       TextEditingController();
 
   final TextEditingController _emailController =
@@ -88,7 +88,7 @@ class _AuthScreenState extends State<AuthScreen>
   {
     _modeController.dispose();
 
-    _usernameController.dispose();
+    _displayNameController.dispose();
     _emailController.dispose();
     _registerPasswordController.dispose();
     _confirmPasswordController.dispose();
@@ -239,7 +239,7 @@ class _AuthScreenState extends State<AuthScreen>
       if (_isRegistering)
       {
         final user = await ApiClient.instance.registerAndLogin(
-          username: _usernameController.text,
+          displayName: _displayNameController.text,
           email: _emailController.text,
           password: _registerPasswordController.text,
         );
@@ -369,19 +369,19 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
-  // Поле логина при регистрации.
-  Widget _buildUsernameField()
+  // Поле отображаемого имени при регистрации.
+  Widget _buildDisplayNameField()
   {
     return TextFormField(
-      controller: _usernameController,
+      controller: _displayNameController,
 
       keyboardType: TextInputType.text,
       textInputAction: TextInputAction.next,
       textCapitalization: TextCapitalization.none,
 
       decoration: _inputDecoration(
-        'Логин',
-        'Придумайте никнейм',
+        'Имя',
+        'Введите отображаемое имя',
         Icons.person_outline,
       ),
 
@@ -389,12 +389,7 @@ class _AuthScreenState extends State<AuthScreen>
       {
         if (value == null || value.trim().isEmpty)
         {
-          return 'Введите логин';
-        }
-
-        if (value.trim().length < 3)
-        {
-          return 'Минимум 3 символа';
+          return 'Введите имя';
         }
 
         if (value.trim().length > 50)
@@ -619,7 +614,7 @@ class _AuthScreenState extends State<AuthScreen>
         crossAxisAlignment: CrossAxisAlignment.stretch,
 
         children: [
-          _buildUsernameField(),
+          _buildDisplayNameField(),
 
           const SizedBox(height: 16),
 

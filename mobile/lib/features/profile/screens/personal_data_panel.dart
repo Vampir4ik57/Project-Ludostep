@@ -26,12 +26,10 @@ class PersonalDataPanel extends StatefulWidget {
   const PersonalDataPanel({
     super.key,
     required this.displayName,
-    required this.username,
     required this.email,
   });
 
   final String displayName;
-  final String username;
   final String email;
 
   @override
@@ -52,7 +50,6 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
   final _accountFormKey = GlobalKey<FormState>();
   final _physicalFormKey = GlobalKey<FormState>();
   final _displayNameController = TextEditingController();
-  final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
   final _heightController = TextEditingController();
   final _weightController = TextEditingController();
@@ -65,7 +62,6 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
   // Исходные значения нужны, чтобы не отправлять запрос, если пользователь
   // нажал «Сохранить», ничего не изменив.
   late String _initialDisplayName;
-  late String _initialUsername;
   late String _initialEmail;
   double? _initialHeightCm;
   double? _initialWeightKg;
@@ -86,11 +82,9 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
     super.initState();
     final user = ApiClient.instance.currentUser;
     _displayNameController.text = user?.displayName ?? widget.displayName;
-    _usernameController.text = user?.username ?? widget.username;
     _emailController.text = user?.email ?? widget.email;
 
     _initialDisplayName = _displayNameController.text.trim();
-    _initialUsername = _usernameController.text.trim();
     _initialEmail = _emailController.text.trim();
 
     _loadParameters();
@@ -99,7 +93,6 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
   @override
   void dispose() {
     _displayNameController.dispose();
-    _usernameController.dispose();
     _emailController.dispose();
     _heightController.dispose();
     _weightController.dispose();
@@ -265,15 +258,6 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
     return null;
   }
 
-  String? _validateUsername(String? value) {
-    final text = (value ?? '').trim();
-    if (text.length < 3 || text.length > 50) {
-      return 'Логин должен содержать от 3 до 50 символов';
-    }
-    if (text.contains(RegExp(r'\s'))) return 'В логине не должно быть пробелов';
-    return null;
-  }
-
   String? _validateEmail(String? value) {
     final text = (value ?? '').trim();
     final atIndex = text.indexOf('@');
@@ -286,7 +270,6 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
 
   bool _hasAccountChanges() {
     return _displayNameController.text.trim() != _initialDisplayName ||
-        _usernameController.text.trim() != _initialUsername ||
         _emailController.text.trim() != _initialEmail;
   }
 
@@ -336,13 +319,11 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
       final updated = await ApiClient.instance.updateAccount(
         userId: user.id,
         displayName: _displayNameController.text.trim(),
-        username: _usernameController.text.trim(),
         email: _emailController.text.trim(),
       );
 
       if (!mounted) return;
       _displayNameController.text = updated.displayName;
-      _usernameController.text = updated.username;
       _emailController.text = updated.email;
       _returnToHomeWithMessage('Данные аккаунта сохранены.');
     } catch (error) {
@@ -767,12 +748,6 @@ class _PersonalDataPanelState extends State<PersonalDataPanel> {
               controller: _displayNameController,
               validator: _validateDisplayName,
               textCapitalization: TextCapitalization.words,
-            ),
-            const SizedBox(height: 9),
-            _editableField(
-              label: 'Имя пользователя',
-              controller: _usernameController,
-              validator: _validateUsername,
             ),
             const SizedBox(height: 9),
             _editableField(

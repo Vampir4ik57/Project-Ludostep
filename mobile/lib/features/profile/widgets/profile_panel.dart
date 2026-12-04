@@ -33,13 +33,11 @@ class ProfilePanel extends StatefulWidget {
   const ProfilePanel({
     super.key,
     required this.displayName,
-    required this.username,
     required this.email,
     required this.stepsToday,
   });
 
   final String displayName;
-  final String username;
   final String email;
   final int stepsToday;
 
@@ -235,7 +233,6 @@ class _ProfilePanelState extends State<ProfilePanel> {
 
   Widget _buildPlayerCard() {
     final safeName = widget.displayName.trim().isEmpty ? 'Игрок Ludo-Step' : widget.displayName.trim();
-    final safeUsername = widget.username.trim().isEmpty ? 'player' : widget.username.trim();
 
     return Container(
       decoration: BoxDecoration(
@@ -326,16 +323,6 @@ class _ProfilePanelState extends State<ProfilePanel> {
                                 color: _mintSoft,
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              '@$safeUsername',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: _secondary,
-                                fontSize: 10,
                               ),
                             ),
                             if (widget.email.trim().isNotEmpty) ...[
@@ -633,7 +620,6 @@ class _ProfilePanelState extends State<ProfilePanel> {
                 height: panelHeight,
                 child: PersonalDataPanel(
                   displayName: widget.displayName,
-                  username: widget.username,
                   email: widget.email,
                 ),
               ),

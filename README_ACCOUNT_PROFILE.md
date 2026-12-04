@@ -5,7 +5,7 @@ This package contains coordinated Flutter + Spring Boot changes for the profile'
 ## What is included
 
 ### Flutter
-- Saves display name, username, and email through `PUT /api/users/{id}/account`.
+- Saves display name and email through `PUT /api/users/{id}/account`.
 - Changes password through `PUT /api/users/{id}/password` after entering the current password.
 - Selects a profile image from the gallery and uploads JPEG/PNG through `POST /api/users/{id}/avatar`.
 - Loads the protected image through `GET /api/users/{id}/avatar` and displays it in profile widgets.
@@ -14,10 +14,10 @@ This package contains coordinated Flutter + Spring Boot changes for the profile'
 
 ### Backend
 - Adds `display_name` and `avatar_storage_key` to the `users` entity and response DTO.
-- Sets `display_name = username` for new registrations.
+- Sets the display name supplied at registration.
 - Adds authenticated owner-only account and password endpoints.
 - Checks current password using the existing BCrypt `PasswordEncoder` and stores only the new BCrypt hash.
-- Checks username/email uniqueness and returns HTTP 409 for collisions.
+- Checks email uniqueness and returns HTTP 409 for collisions.
 - Stores avatar files outside PostgreSQL under `${user.home}/.ludostep/avatars` by default; only a server-generated UUID key is stored in the database.
 - Validates decoded image content as JPEG/PNG, limits file size to 5 MiB and dimensions to 4096x4096 / 16 megapixels, and serves the image only through the authenticated endpoint.
 - Keeps the current session active after profile/password updates.
@@ -52,7 +52,7 @@ ORDER BY column_name;
 
 Expected: `avatar_storage_key` and `display_name`.
 
-**Do not run `database/ludostep.sql` to apply this update.** That script is for a fresh local database and contains database recreation statements. The new migration only alters the existing `users` table and fills `display_name` from each user's username.
+**Do not run `database/ludostep.sql` to apply this update.** That script is for a fresh local database and contains database recreation statements. The new migration only alters the existing `users` table and preserves existing display names.
 
 For tests that use `ludostep_test`, either apply the same migration to that test database or recreate that dedicated test database from the updated `database/ludostep_test.sql`.
 
@@ -90,12 +90,11 @@ All account endpoints require the authenticated session cookie and a current CSR
 ```json
 {
   "displayName": "Игрок Ludo-Step",
-  "username": "player_17",
   "email": "player@example.com"
 }
 ```
 
-Response: `200 OK` with updated `UserResponse`. Username/email conflicts: `409 Conflict`.
+Response: `200 OK` with updated `UserResponse`. Email conflicts: `409 Conflict`.
 
 ### Change password
 
