@@ -3,11 +3,14 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:health/health.dart';
+import 'dart:async';
 
 import '../../../core/network/api_client.dart';
 import '../../onboarding/screens/welcome_screen.dart';
-import '../../step_tracking/services/health_client.dart';
+import '../../step_tracking/services/step_tracking_service.dart';
+import '../../step_tracking/sources/health_connect_step_source.dart';
+import '../../step_tracking/repositories/step_repository.dart';
+import '../../step_tracking/models/daily_steps.dart';
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -57,6 +60,13 @@ class _HomeScreenState extends State<HomeScreen>
     keepScrollOffset: false,
   );
 
+  final _stepService = StepTrackingService(
+    HealthConnectStepSource(), StepRepository.instance,
+  );
+  Timer? _stepTimer;
+  bool _refreshingSteps = false;
+  String? _lastStepHistoryDate;
+  int? _lastStepHistoryUser;
   int _stepsToday = 0;
   bool _isLoadingSteps = true;
   String? _stepsError;
@@ -73,11 +83,22 @@ class _HomeScreenState extends State<HomeScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadSteps();
+    _startStepTimer();
+  }
+
+  void _startStepTimer() {
+    _stepTimer?.cancel();
+
+    _stepTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _loadSteps(),
+    );
   }
 
   @override
   void dispose()
   {
+    _stepTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _scrollController.dispose();
     super.dispose();
@@ -88,7 +109,11 @@ class _HomeScreenState extends State<HomeScreen>
   {
     if (state == AppLifecycleState.resumed)
     {
+      _lastStepHistoryDate = null;
       _loadSteps();
+      _startStepTimer();
+    } else {
+      _stepTimer?.cancel();
     }
   }
 
@@ -96,72 +121,45 @@ class _HomeScreenState extends State<HomeScreen>
   // HEALTH CONNECT
   // ==========================================
 
-  Future<void> _loadSteps() async
-  {
-    if (!mounted) return;
-
-    setState(()
-    {
-      _isLoadingSteps = true;
-      _stepsError = null;
-    });
-
-    try
-    {
-      final hasPermission = await healthClient.hasPermissions(
-        [HealthDataType.STEPS],
-        permissions: [HealthDataAccess.READ],
-      );
-
-      if (hasPermission != true)
-      {
-        if (mounted)
-        {
-          setState(()
-          {
-            _stepsError = 'Нет доступа к данным шагов';
-          });
-        }
-        return;
-      }
-
-      final now = DateTime.now();
-      final midnight = DateTime(now.year, now.month, now.day);
-      final totalSteps = await healthClient.getTotalStepsInInterval(
-        midnight,
-        now,
-      );
-
-      if (!mounted) return;
-
-      setState(()
-      {
-        _stepsToday = totalSteps ?? 0;
-        _stepsError = null;
+  Future<void> _loadSteps() async {
+    if (!mounted || _refreshingSteps) return;
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) {
+      setState(() { _isLoadingSteps = false; _stepsError = 'Нет пользователя'; });
+      return;
+    }
+    _refreshingSteps = true;
+    final now = DateTime.now();
+    bool isCurrent() => mounted && ApiClient.instance.currentUser?.id == userId &&
+        DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
+    try {
+      final cached = await _stepService.cachedToday(userId, now);
+      if (!isCurrent()) return;
+      setState(() {
+        _stepsToday = cached?.count ?? 0;
+        _isLoadingSteps = cached == null;
       });
-    }
-    catch (error, stackTrace)
-    {
-      debugPrint('Step loading error: $error');
-      debugPrintStack(stackTrace: stackTrace);
-
-      if (mounted)
-      {
-        setState(()
-        {
-          _stepsError = 'Не удалось загрузить шаги';
-        });
+      final day = await _stepService.refreshToday(userId, now);
+      if (!isCurrent()) return;
+      setState(() { _stepsToday = day.count; _stepsError = null; });
+      final date = DailySteps.dateKey(now);
+      if (_lastStepHistoryDate != date || _lastStepHistoryUser != userId) {
+        try {
+          if (await _stepService.restorePreviousDays(userId, now)) {
+            _lastStepHistoryDate = date;
+            _lastStepHistoryUser = userId;
+          }
+        } catch (_) {
+          // Retry history on the next foreground refresh without hiding today.
+        }
       }
-    }
-    finally
-    {
-      if (mounted)
-      {
-        setState(()
-        {
-          _isLoadingSteps = false;
-        });
+    } catch (error) {
+      if (isCurrent()) {
+        setState(() { _stepsError = 'Данные не обновлены'; });
       }
+    } finally {
+      _refreshingSteps = false;
+      if (mounted) setState(() { _isLoadingSteps = false; });
     }
   }
 
@@ -211,7 +209,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   String _getProgressLabel()
   {
-    if (_stepsError != null) return 'Нет доступа';
+    if (_stepsError != null) return 'Не обновлено';
     final percent = _progress * 100;
     return '${percent.toStringAsFixed(1).replaceAll('.', ',')}%';
   }
