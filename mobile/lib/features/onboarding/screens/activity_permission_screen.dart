@@ -42,7 +42,7 @@ class _ActivityPermissionScreenState
     try
     {
       final result =
-          await _healthService.requestStepsPermission();
+          await _healthService.requestStepsPermission(requestBackground: true);
 
       if (!mounted) return;
 

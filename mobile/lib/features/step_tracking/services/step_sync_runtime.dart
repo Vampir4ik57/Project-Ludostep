@@ -12,10 +12,12 @@ class StepSyncRuntime {
 
   static Future<bool> run(int userId) async {
     try {
+      if (userId <= 0) return true;
+      if ((await StepSyncRepository().pending(userId)).isEmpty) return true;
       final session = await StepSyncSession.read(userId);
       if (session == null) {
         debugPrint('LudoStep sync: skipped (no session)');
-        return true;
+        return false;
       }
       final key = (session.userId, session.cookie);
       return await _running.putIfAbsent(key, () async {

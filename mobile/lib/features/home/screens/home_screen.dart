@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -71,6 +72,9 @@ class _HomeScreenState extends State<HomeScreen>
     HealthConnectStepSource(), StepRepository.instance,
   );
   Timer? _stepTimer;
+  StreamSubscription<List<ConnectivityResult>>? _networkSubscription;
+  int _networkRevision = 0;
+  bool _networkActive = true;
   final _stepSync = StepSyncCoordinator(StepSyncRuntime.run);
   bool _syncScheduled = false;
   bool _schedulingSync = false;
@@ -103,10 +107,48 @@ class _HomeScreenState extends State<HomeScreen>
       vsync: this,
       duration: const Duration(milliseconds: 430),
     );
-    _loadSteps();
+    _networkSubscription = Connectivity().onConnectivityChanged.listen(
+      _onNetworkChanged, onError: (Object error) {
+        debugPrint('LudoStep connectivity: ${error.runtimeType}');
+      },
+    );
+    unawaited(_refreshNetworkAndSteps());
     _loadDailyGoal();
     _loadAppSettings();
     _startStepTimer();
+  }
+
+  void _onNetworkChanged(List<ConnectivityResult> results) {
+    _networkRevision++;
+    if (!mounted || _isLoggingOut || !_networkActive) return;
+    final online = results.any((r) => r != ConnectivityResult.none);
+    if (_stepSync.networkChanged(online)) {
+      unawaited(_loadSteps());
+    }
+  }
+
+  Future<void> _refreshNetworkAndSteps() async {
+    final revision = _networkRevision;
+    try {
+      final results = await Connectivity().checkConnectivity();
+      if (mounted && !_isLoggingOut && _networkActive &&
+          revision == _networkRevision) {
+        _stepSync.networkChanged(
+          results.any((r) => r != ConnectivityResult.none),
+        );
+      }
+    } catch (error) {
+      debugPrint('LudoStep connectivity: ${error.runtimeType}');
+    }
+    if (mounted && !_isLoggingOut && _networkActive) await _loadSteps();
+  }
+
+  void _stopNetworkListener() {
+    _networkActive = false;
+    _networkRevision++;
+    final subscription = _networkSubscription;
+    _networkSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
   }
 
   void _startStepTimer() {
@@ -123,6 +165,7 @@ class _HomeScreenState extends State<HomeScreen>
   {
     _stepTimer?.cancel();
     _stepSync.stop();
+    _stopNetworkListener();
     WidgetsBinding.instance.removeObserver(this);
     _operationFeedbackTimer?.cancel();
     _operationFeedbackEntry?.remove();
@@ -137,13 +180,16 @@ class _HomeScreenState extends State<HomeScreen>
   {
     if (state == AppLifecycleState.resumed && !_isLoggingOut)
     {
+      _networkActive = true;
       _stepSync.requestSoon();
       _lastStepHistoryDate = null;
       _backgroundScheduled = false;
       _backgroundChecked = false;
-      _loadSteps();
+      unawaited(_refreshNetworkAndSteps());
       _startStepTimer();
     } else {
+      _networkActive = false;
+      _networkRevision++;
       _stepTimer?.cancel();
     }
   }
@@ -255,7 +301,7 @@ class _HomeScreenState extends State<HomeScreen>
       _refreshingSteps = false;
       if (mounted) setState(() { _isLoadingSteps = false; });
       if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
-        unawaited(_stepSync.tick(userId));
+        if (_networkActive) unawaited(_stepSync.tick(userId));
         if (!_syncScheduled && !_schedulingSync) {
           unawaited(_scheduleStepSync(userId));
         }
@@ -597,6 +643,7 @@ class _HomeScreenState extends State<HomeScreen>
     final stepUserId = ApiClient.instance.currentUser?.id;
     _stepTimer?.cancel();
     _stepSync.stop();
+    _stopNetworkListener();
     if (stepUserId != null) {
       try {
         await BackgroundStepService.instance.cancelSync(stepUserId);

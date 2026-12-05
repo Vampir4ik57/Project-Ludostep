@@ -86,12 +86,26 @@ class StepSyncCoordinator {
   int? _userId;
   Future<void>? _running;
   bool _stopped = false;
+  bool? _online;
+  int _requestVersion = 0;
 
-  void requestSoon() => _next = null;
+  void requestSoon() {
+    _next = null;
+    _requestVersion++;
+  }
+
+  /// Only an offline -> online transition bypasses the normal cadence.
+  bool networkChanged(bool online) {
+    if (_stopped) return false;
+    final restored = _online == false && online;
+    _online = online;
+    if (restored) requestSoon();
+    return restored;
+  }
   void stop() { _stopped = true; }
 
   Future<void> tick(int userId) async {
-    if (_stopped || userId <= 0) return;
+    if (_stopped || userId <= 0 || _online == false) return;
     if (_running != null) return;
     if (_userId != userId) { _userId = userId; _next = null; }
     if (_next != null && clock().isBefore(_next!)) return;
@@ -101,8 +115,12 @@ class StepSyncCoordinator {
   }
 
   Future<void> _attempt(int userId) async {
+    final version = _requestVersion;
     var ok = false;
     try { ok = await run(userId); } catch (_) { /* Retry later. */ }
-    _next = clock().add(ok ? interval : retryInterval);
+    // Do not lose a resume/reconnect that happened during the request.
+    if (version == _requestVersion) {
+      _next = clock().add(ok ? interval : retryInterval);
+    }
   }
 }

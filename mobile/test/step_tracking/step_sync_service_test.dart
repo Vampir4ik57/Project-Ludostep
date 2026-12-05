@@ -165,4 +165,66 @@ void main() {
     time = time.add(const Duration(minutes: 1));
     await c.tick(1); expect(calls, 2);
   });
+  test('offline skips requests; reconnect bypasses cadence once', () async {
+    var calls = 0;
+    final c = StepSyncCoordinator((_) async { calls++; return true; });
+    c.networkChanged(false);
+    await c.tick(1);
+    expect(calls, 0);
+    expect(c.networkChanged(true), isTrue);
+    await c.tick(1);
+    expect(calls, 1);
+    expect(c.networkChanged(true), isFalse);
+    await c.tick(1);
+    expect(calls, 1);
+    c.networkChanged(false);
+    expect(c.networkChanged(true), isTrue);
+    await c.tick(1);
+    expect(calls, 2);
+  });
+  test('reconnect sends only pending rows, not already confirmed rows', () async {
+    final store = MemorySyncStore()..rows.add(day(100));
+    var sends = 0;
+    final service = StepSyncService(store, ownsSession: (_) async => true,
+      send: (row) async { sends++; return StepSyncAck(row.date, row.count); });
+    final c = StepSyncCoordinator(service.sync);
+    await c.tick(1);
+    expect(sends, 1);
+    c.networkChanged(false);
+    c.networkChanged(true);
+    await c.tick(1);
+    expect(sends, 1);
+    store.rows.add(day(200));
+    c.networkChanged(false);
+    c.networkChanged(true);
+    await c.tick(1);
+    expect(sends, 2);
+  });
+  test('reconnect during an in-flight attempt is not lost', () async {
+    final gate = Completer<bool>();
+    var calls = 0;
+    final c = StepSyncCoordinator((_) async {
+      calls++;
+      return calls == 1 ? await gate.future : true;
+    });
+    final first = c.tick(1);
+    c.networkChanged(false);
+    c.networkChanged(true);
+    await c.tick(1);
+    expect(calls, 1);
+    gate.complete(false);
+    await first;
+    await c.tick(1);
+    expect(calls, 2);
+  });
+  test('stopped coordinator ignores network recovery', () async {
+    var calls = 0;
+    final c = StepSyncCoordinator((_) async { calls++; return true; });
+    c.networkChanged(false);
+    c.stop();
+    expect(c.networkChanged(true), isFalse);
+    await c.tick(1);
+    expect(calls, 0);
+  });
+
 }
