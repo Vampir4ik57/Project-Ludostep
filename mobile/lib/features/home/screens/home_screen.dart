@@ -130,13 +130,8 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state)
-  {
-    if (state == AppLifecycleState.resumed)
-    {
-      _lastStepHistoryDate = null;
-      _backgroundScheduled = false;
-      _backgroundChecked = false;
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
       _loadSteps();
       _startStepTimer();
     } else {
@@ -148,7 +143,6 @@ class _HomeScreenState extends State<HomeScreen>
   {
     final userId = ApiClient.instance.currentUser?.id;
     if (userId == null) return;
-
     try
     {
       final preferences =
