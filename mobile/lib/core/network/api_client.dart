@@ -46,7 +46,7 @@ class ApiClient {
   /// Backend разделяет регистрацию и авторизацию на два endpoint,
   /// поэтому после успешной регистрации отправляется отдельный запрос входа.
   Future<LudoUser> registerAndLogin({
-    required String username,
+    required String displayName,
     required String email,
     required String password,
   }) async {
@@ -57,7 +57,7 @@ class ApiClient {
       path: '/api/users',
       withCsrf: true,
       body: <String, dynamic>{
-        'username': username.trim(),
+        'displayName': displayName.trim(),
         'email': email.trim(),
         'password': password,
         'birthDate': null,
@@ -240,7 +240,6 @@ class ApiClient {
   Future<LudoUser> updateAccount({
     required int userId,
     required String displayName,
-    required String username,
     required String email,
   }) async {
     await _ensureCsrfToken();
@@ -251,7 +250,6 @@ class ApiClient {
       withCsrf: true,
       body: <String, dynamic>{
         'displayName': displayName.trim(),
-        'username': username.trim(),
         'email': email.trim(),
       },
     );
@@ -738,10 +736,6 @@ class ApiClient {
         normalized.contains('email is already in use')) {
       return 'Пользователь с таким email уже зарегистрирован.';
     }
-    if (normalized.contains('username is already taken') ||
-        normalized.contains('username is already in use')) {
-      return 'Этот логин уже занят. Придумайте другой.';
-    }
     if (normalized.contains('current password is incorrect') ||
         normalized.contains('invalid current password')) {
       return 'Текущий пароль указан неверно.';
@@ -783,21 +777,18 @@ class ApiClient {
 class LudoUser {
   final int id;
   final String displayName;
-  final String username;
   final String email;
   final String? avatarUrl;
 
   const LudoUser({
     required this.id,
-    required this.username,
     required this.email,
-    String? displayName,
+    required this.displayName,
     this.avatarUrl,
-  }) : displayName = displayName ?? username;
+  });
 
   LudoUser copyWith({
     String? displayName,
-    String? username,
     String? email,
     String? avatarUrl,
     bool clearAvatarUrl = false,
@@ -805,7 +796,6 @@ class LudoUser {
     return LudoUser(
       id: id,
       displayName: displayName ?? this.displayName,
-      username: username ?? this.username,
       email: email ?? this.email,
       avatarUrl: clearAvatarUrl ? null : avatarUrl ?? this.avatarUrl,
     );
@@ -819,17 +809,15 @@ class LudoUser {
       throw const ApiException('Сервер не вернул идентификатор пользователя.');
     }
 
-    final username = json['username'] as String? ?? '';
     final rawDisplayName = json['displayName'];
     final rawAvatarUrl = json['avatarUrl'];
 
     return LudoUser(
       id: id,
-      username: username,
       email: json['email'] as String? ?? '',
       displayName: rawDisplayName is String && rawDisplayName.trim().isNotEmpty
           ? rawDisplayName.trim()
-          : username,
+          : 'Пользователь',
       avatarUrl: rawAvatarUrl is String && rawAvatarUrl.trim().isNotEmpty
           ? rawAvatarUrl.trim()
           : null,

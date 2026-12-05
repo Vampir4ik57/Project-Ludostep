@@ -9,21 +9,25 @@ import '../repositories/step_repository.dart';
 import '../sources/health_connect_step_source.dart';
 import 'health_client.dart';
 import 'step_tracking_service.dart';
+import 'step_sync_runtime.dart';
+import 'step_sync_service.dart';
 
 const backgroundStepTask = 'ludostep.steps.refresh';
+const backgroundSyncTask = 'ludostep.steps.sync.v1';
 const _sessionUserKey = 'ludostep.session.user_id';
 const _storage = FlutterSecureStorage();
 
 Future<bool> _ownsSession(int userId) async =>
     await _storage.read(key: _sessionUserKey) == userId.toString();
 
-// A worker never requests permissions or accesses the REST API.
+// Collection and synchronization use separate tasks. Neither requests permissions.
 @pragma('vm:entry-point')
 void backgroundStepDispatcher() {
   Workmanager().executeTask((task, input) async {
-    if (task != backgroundStepTask) return true;
     final userId = input?['userId'];
     if (userId is! int || userId <= 0) return true;
+    if (task == backgroundSyncTask) return StepSyncRuntime.run(userId);
+    if (task != backgroundStepTask) return true;
     final source = HealthConnectStepSource();
     final service = StepTrackingService(source, _SessionStepRepository(userId));
     return runBackgroundStepRefresh(
@@ -112,6 +116,28 @@ class BackgroundStepService {
       existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
     );
     return true;
+  }
+
+  /// Sync does not depend on background Health Connect permissions.
+  Future<bool> enableSync(int userId) async {
+    if (!Platform.isAndroid || !await _ownsSession(userId)) return false;
+    await _initialize();
+    if (!await _ownsSession(userId)) return false;
+    await Workmanager().registerPeriodicTask(
+      '$backgroundSyncTask.$userId', backgroundSyncTask,
+      frequency: StepSyncCoordinator.interval,
+      initialDelay: StepSyncCoordinator.interval,
+      constraints: Constraints(networkType: NetworkType.connected),
+      inputData: {'userId': userId},
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+    );
+    return true;
+  }
+
+  Future<void> cancelSync(int userId) async {
+    if (!Platform.isAndroid) return;
+    await _initialize();
+    await Workmanager().cancelByUniqueName('$backgroundSyncTask.$userId');
   }
 
   Future<void> cancel(int userId) async {

@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'dart:async';
 
 import '../../../core/network/api_client.dart';
 import '../../onboarding/screens/welcome_screen.dart';
@@ -12,13 +12,13 @@ import '../../profile/widgets/profile_panel.dart';
 import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
 import '../../profile/services/walk_reminder_notification_service.dart';
-import '../../step_tracking/services/health_client.dart';
 import '../../step_tracking/services/step_tracking_service.dart';
 import '../../step_tracking/services/background_step_service.dart';
+import '../../step_tracking/services/step_sync_service.dart';
+import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
-
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -72,6 +72,12 @@ class _HomeScreenState extends State<HomeScreen>
     HealthConnectStepSource(), StepRepository.instance,
   );
   Timer? _stepTimer;
+  StreamSubscription<List<ConnectivityResult>>? _networkSubscription;
+  int _networkRevision = 0;
+  bool _networkActive = true;
+  final _stepSync = StepSyncCoordinator(StepSyncRuntime.run);
+  bool _syncScheduled = false;
+  bool _schedulingSync = false;
   bool _refreshingSteps = false;
   bool _backgroundScheduled = false;
   bool _backgroundChecked = false;
@@ -101,10 +107,48 @@ class _HomeScreenState extends State<HomeScreen>
       vsync: this,
       duration: const Duration(milliseconds: 430),
     );
-    _loadSteps();
+    _networkSubscription = Connectivity().onConnectivityChanged.listen(
+      _onNetworkChanged, onError: (Object error) {
+        debugPrint('LudoStep connectivity: ${error.runtimeType}');
+      },
+    );
+    unawaited(_refreshNetworkAndSteps());
     _loadDailyGoal();
     _loadAppSettings();
     _startStepTimer();
+  }
+
+  void _onNetworkChanged(List<ConnectivityResult> results) {
+    _networkRevision++;
+    if (!mounted || _isLoggingOut || !_networkActive) return;
+    final online = results.any((r) => r != ConnectivityResult.none);
+    if (_stepSync.networkChanged(online)) {
+      unawaited(_loadSteps());
+    }
+  }
+
+  Future<void> _refreshNetworkAndSteps() async {
+    final revision = _networkRevision;
+    try {
+      final results = await Connectivity().checkConnectivity();
+      if (mounted && !_isLoggingOut && _networkActive &&
+          revision == _networkRevision) {
+        _stepSync.networkChanged(
+          results.any((r) => r != ConnectivityResult.none),
+        );
+      }
+    } catch (error) {
+      debugPrint('LudoStep connectivity: ${error.runtimeType}');
+    }
+    if (mounted && !_isLoggingOut && _networkActive) await _loadSteps();
+  }
+
+  void _stopNetworkListener() {
+    _networkActive = false;
+    _networkRevision++;
+    final subscription = _networkSubscription;
+    _networkSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
   }
 
   void _startStepTimer() {
@@ -120,6 +164,8 @@ class _HomeScreenState extends State<HomeScreen>
   void dispose()
   {
     _stepTimer?.cancel();
+    _stepSync.stop();
+    _stopNetworkListener();
     WidgetsBinding.instance.removeObserver(this);
     _operationFeedbackTimer?.cancel();
     _operationFeedbackEntry?.remove();
@@ -130,11 +176,20 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _loadSteps();
+  void didChangeAppLifecycleState(AppLifecycleState state)
+  {
+    if (state == AppLifecycleState.resumed && !_isLoggingOut)
+    {
+      _networkActive = true;
+      _stepSync.requestSoon();
+      _lastStepHistoryDate = null;
+      _backgroundScheduled = false;
+      _backgroundChecked = false;
+      unawaited(_refreshNetworkAndSteps());
       _startStepTimer();
     } else {
+      _networkActive = false;
+      _networkRevision++;
       _stepTimer?.cancel();
     }
   }
@@ -212,7 +267,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
     _refreshingSteps = true;
     final now = DateTime.now();
-    bool isCurrent() => mounted && ApiClient.instance.currentUser?.id == userId &&
+    bool isCurrent() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId &&
         DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
     try {
       final cached = await _stepService.cachedToday(userId, now);
@@ -245,6 +300,30 @@ class _HomeScreenState extends State<HomeScreen>
     } finally {
       _refreshingSteps = false;
       if (mounted) setState(() { _isLoadingSteps = false; });
+      if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+        if (_networkActive) unawaited(_stepSync.tick(userId));
+        if (!_syncScheduled && !_schedulingSync) {
+          unawaited(_scheduleStepSync(userId));
+        }
+      }
+    }
+  }
+
+  Future<void> _scheduleStepSync(int userId) async {
+    _schedulingSync = true;
+    try {
+      // Initialize the encrypted database before another engine can open it.
+      await _stepService.cachedToday(userId, DateTime.now());
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+      _syncScheduled = await BackgroundStepService.instance.enableSync(userId);
+      if (_isLoggingOut && _syncScheduled) {
+        await BackgroundStepService.instance.cancelSync(userId);
+        _syncScheduled = false;
+      }
+    } catch (_) {
+      // Retry registration on the next foreground read.
+    } finally {
+      _schedulingSync = false;
     }
   }
 
@@ -263,7 +342,10 @@ class _HomeScreenState extends State<HomeScreen>
         await BackgroundStepService.instance.cancel(userId);
         _backgroundScheduled = false;
       }
-      if (request && mounted) {
+      if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+        setState(() {});
+      }
+      if (request && mounted && !_isLoggingOut) {
         _showMessage(_backgroundScheduled
             ? 'Фоновое обновление шагов включено'
             : 'Фоновое чтение недоступно или не разрешено');
@@ -403,9 +485,7 @@ class _HomeScreenState extends State<HomeScreen>
     late final OverlayEntry entry;
     entry = OverlayEntry(
       builder: (overlayContext) {
-        final bottomInset =
-            MediaQuery.viewPaddingOf(overlayContext).bottom;
-
+        final bottomInset = MediaQuery.viewPaddingOf(overlayContext).bottom;
         return Positioned(
           left: 16,
           right: 16,
@@ -430,11 +510,7 @@ class _HomeScreenState extends State<HomeScreen>
                         ),
                         child: Row(
                           children: [
-                            Icon(
-                              icon,
-                              color: foregroundColor,
-                              size: 20,
-                            ),
+                            Icon(icon, color: foregroundColor, size: 20),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
@@ -478,11 +554,8 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _showProfilePanel() async
   {
     final user = ApiClient.instance.currentUser;
-    final username = user == null || user.username.trim().isEmpty
-        ? 'Пользователь'
-        : user.username.trim();
     final displayName = user == null || user.displayName.trim().isEmpty
-        ? username
+        ? 'Пользователь'
         : user.displayName.trim();
     final email = user?.email ?? '';
 
@@ -509,7 +582,6 @@ class _HomeScreenState extends State<HomeScreen>
                 height: panelHeight,
                 child: ProfilePanel(
                   displayName: displayName,
-                  username: username,
                   email: email,
                   stepsToday: _stepsToday,
                 ),
@@ -570,6 +642,15 @@ class _HomeScreenState extends State<HomeScreen>
     final messenger = ScaffoldMessenger.of(context);
     final stepUserId = ApiClient.instance.currentUser?.id;
     _stepTimer?.cancel();
+    _stepSync.stop();
+    _stopNetworkListener();
+    if (stepUserId != null) {
+      try {
+        await BackgroundStepService.instance.cancelSync(stepUserId);
+      } catch (_) {
+        // The worker verifies the saved session before sending.
+      }
+    }
     if (stepUserId != null) {
       try {
         await BackgroundStepService.instance.cancel(stepUserId);
@@ -1152,6 +1233,20 @@ class _HomeScreenState extends State<HomeScreen>
               child: _buildStatistics(),
             ),
           ),
+          if (!_backgroundScheduled)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextButton(
+                  onPressed: () async {
+                    final userId = ApiClient.instance.currentUser?.id;
+                    if (userId == null || _isLoggingOut || _configuringBackground) return;
+                    await _configureBackground(userId, request: true);
+                  },
+                  child: const Text('Разрешить фоновое чтение шагов'),
+                ),
+              ),
+            ),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 13, 16, 0),

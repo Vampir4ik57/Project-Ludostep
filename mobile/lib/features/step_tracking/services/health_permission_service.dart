@@ -20,7 +20,7 @@ class HealthPermissionService
   // ЗАПРОС РАЗРЕШЕНИЯ НА ЧТЕНИЕ ШАГОВ
   // ======================================================
 
-  Future<bool> requestStepsPermission() async
+  Future<bool> requestStepsPermission({bool requestBackground = false}) async
   {
     try
     {
@@ -92,6 +92,7 @@ class HealthPermissionService
       {
         debugPrint('[3] Permission already granted');
 
+        if (requestBackground) await requestBackgroundPermission();
         return true;
       }
 
@@ -124,7 +125,8 @@ class HealthPermissionService
 
       debugPrint('========== END HEALTH DEBUG ==========');
 
-      return authorized || verified;
+      if (verified && requestBackground) await requestBackgroundPermission();
+      return verified;
     }
     catch (error, stackTrace)
     {
@@ -141,6 +143,21 @@ class HealthPermissionService
   // ======================================================
   // ПРОВЕРКА НАЛИЧИЯ РАЗРЕШЕНИЯ
   // ======================================================
+
+  /// Optional: denial must never invalidate the foreground step permission.
+  Future<bool> requestBackgroundPermission() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      if (!await healthClient.isHealthDataInBackgroundAvailable()) return false;
+      if (!await healthClient.isHealthDataInBackgroundAuthorized()) {
+        await healthClient.requestHealthDataInBackgroundAuthorization();
+      }
+      return await healthClient.isHealthDataInBackgroundAuthorized();
+    } catch (error) {
+      debugPrint('Background Health permission unavailable: ${error.runtimeType}');
+      return false;
+    }
+  }
 
   Future<bool> hasStepsPermission() async
   {
