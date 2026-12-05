@@ -8,7 +8,6 @@ import java.time.LocalDate;
 public record UserResponse(
         Long id,
         String displayName,
-        String username,
         String email,
         String avatarUrl,
         LocalDate birthDate,
@@ -23,7 +22,6 @@ public record UserResponse(
         return new UserResponse(
                 user.getId(),
                 user.getDisplayName(),
-                user.getUsername(),
                 user.getEmail(),
                 avatarUrl,
                 user.getBirthDate(),

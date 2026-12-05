@@ -53,7 +53,7 @@ class SecurityConfigTest {
 
     @Test void registrationRequiresCsrfEvenThoughEndpointIsPublic() throws Exception {
         mockMvc.perform(post("/api/users").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"username\":\"Alice\",\"email\":\"alice@example.com\",\"password\":\"password123\"}"))
+                .content("{\"displayName\":\"Alice\",\"email\":\"alice@example.com\",\"password\":\"password123\"}"))
                 .andExpect(status().isForbidden());
         verifyNoInteractions(userService);
     }
@@ -106,7 +106,7 @@ class SecurityConfigTest {
     @Test void authenticatedUserCannotUpdateAnotherUsersAccount() throws Exception {
         mockMvc.perform(put("/api/users/2/account").with(user("1")).with(csrf())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"displayName\":\"Other\",\"username\":\"other_login\",\"email\":\"other@example.com\"}"))
+                .content("{\"displayName\":\"Other\",\"email\":\"other@example.com\"}"))
                 .andExpect(status().isForbidden());
         verifyNoInteractions(userService);
     }

@@ -28,43 +28,43 @@ class UserRepositoryTest {
         var result = userRepository.findById(savedUser.getId());
 
         assertTrue(result.isPresent());
-        assertEquals("TestUser", result.get().getUsername());
+        assertEquals("TestUser", result.get().getDisplayName());
     }
 
     @Test
-    void findByUsername_shouldReturnUser_whenUserExists() {
+    void findByEmail_shouldReturnUser_whenUserExists() {
         User user = createUser("SearchUser");
         userRepository.saveAndFlush(user);
 
-        var result = userRepository.findByUsername("SearchUser");
+        var result = userRepository.findByEmail("test@example.com");
 
         assertTrue(result.isPresent());
-        assertEquals("SearchUser", result.get().getUsername());
+        assertEquals("SearchUser", result.get().getDisplayName());
     }
 
     @Test
-    void existsByUsername_shouldReturnTrue_whenUserExists() {
+    void existsByEmail_shouldReturnTrue_whenUserExists() {
         User user = createUser("ExistingUser");
         userRepository.saveAndFlush(user);
 
-        assertTrue(userRepository.existsByUsername("ExistingUser"));
+        assertTrue(userRepository.existsByEmail("test@example.com"));
     }
 
     @Test
-    void existsByUsername_shouldReturnFalse_whenUserDoesNotExist() {
-        assertFalse(userRepository.existsByUsername("UnknownUser"));
+    void existsByEmail_shouldReturnFalse_whenUserDoesNotExist() {
+        assertFalse(userRepository.existsByEmail("unknown@example.com"));
     }
 
     @Test
-    void findByUsername_shouldReturnEmpty_whenUserDoesNotExist() {
-        var result = userRepository.findByUsername("UnknownUser");
+    void findByEmail_shouldReturnEmpty_whenUserDoesNotExist() {
+        var result = userRepository.findByEmail("unknown@example.com");
 
         assertTrue(result.isEmpty());
     }
 
-    private User createUser(String username) {
+    private User createUser(String displayName) {
         User user = new User();
-        user.setUsername(username);
+        user.setDisplayName(displayName);
         user.setPasswordHash("test-password-hash");
         user.setEmail("test@example.com");
         return user;

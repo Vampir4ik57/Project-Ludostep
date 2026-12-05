@@ -24,22 +24,20 @@ class UserServiceAdditionalTest {
     @Mock PasswordEncoder passwordEncoder;
     @InjectMocks UserService userService;
 
-    @Test void registrationTrimsUsernameAndNormalizesEmail() {
+    @Test void registrationTrimsDisplayNameAndNormalizesEmail() {
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
         User saved = userService.register(new UserRegistrationRequest(
                 "  Alice  ", "  ALICE@Example.COM  ", "password123", null, null));
-        assertEquals("Alice", saved.getUsername());
+        assertEquals("Alice", saved.getDisplayName());
         assertEquals("alice@example.com", saved.getEmail());
-        verify(userRepository).existsByUsername("Alice");
         verify(userRepository).existsByEmail("alice@example.com");
         verify(passwordEncoder).encode("password123");
     }
 
-    @Test void duplicateUsernameIsCheckedBeforeEmailAndPasswordHashing() {
-        when(userRepository.existsByUsername("Alice")).thenReturn(true);
+    @Test void duplicateEmailIsCheckedBeforePasswordHashing() {
+        when(userRepository.existsByEmail("alice@example.com")).thenReturn(true);
         assertThrows(IllegalArgumentException.class, () -> userService.register(
                 new UserRegistrationRequest(" Alice ", "alice@example.com", "password123", null, null)));
-        verify(userRepository, never()).existsByEmail(anyString());
         verifyNoInteractions(passwordEncoder);
         verify(userRepository, never()).save(any());
     }
