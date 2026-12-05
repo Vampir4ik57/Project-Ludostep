@@ -4,7 +4,6 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:health/health.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../onboarding/screens/welcome_screen.dart';
@@ -12,7 +11,13 @@ import '../../profile/widgets/profile_panel.dart';
 import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
 import '../../profile/services/walk_reminder_notification_service.dart';
-import '../../step_tracking/services/health_client.dart';
+import '../../step_tracking/services/step_tracking_service.dart';
+import '../../step_tracking/services/background_step_service.dart';
+import '../../step_tracking/services/step_sync_service.dart';
+import '../../step_tracking/services/step_sync_runtime.dart';
+import '../../step_tracking/sources/health_connect_step_source.dart';
+import '../../step_tracking/repositories/step_repository.dart';
+import '../../step_tracking/models/daily_steps.dart';
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -62,6 +67,19 @@ class _HomeScreenState extends State<HomeScreen>
     keepScrollOffset: false,
   );
 
+  final _stepService = StepTrackingService(
+    HealthConnectStepSource(), StepRepository.instance,
+  );
+  Timer? _stepTimer;
+  final _stepSync = StepSyncCoordinator(StepSyncRuntime.run);
+  bool _syncScheduled = false;
+  bool _schedulingSync = false;
+  bool _refreshingSteps = false;
+  bool _backgroundScheduled = false;
+  bool _backgroundChecked = false;
+  bool _configuringBackground = false;
+  String? _lastStepHistoryDate;
+  int? _lastStepHistoryUser;
   int _stepsToday = 0;
   bool _isLoadingSteps = true;
   String? _stepsError;
@@ -88,11 +106,23 @@ class _HomeScreenState extends State<HomeScreen>
     _loadSteps();
     _loadDailyGoal();
     _loadAppSettings();
+    _startStepTimer();
+  }
+
+  void _startStepTimer() {
+    _stepTimer?.cancel();
+
+    _stepTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _loadSteps(),
+    );
   }
 
   @override
   void dispose()
   {
+    _stepTimer?.cancel();
+    _stepSync.stop();
     WidgetsBinding.instance.removeObserver(this);
     _operationFeedbackTimer?.cancel();
     _operationFeedbackEntry?.remove();
@@ -105,9 +135,16 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state)
   {
-    if (state == AppLifecycleState.resumed)
+    if (state == AppLifecycleState.resumed && !_isLoggingOut)
     {
+      _stepSync.requestSoon();
+      _lastStepHistoryDate = null;
+      _backgroundScheduled = false;
+      _backgroundChecked = false;
       _loadSteps();
+      _startStepTimer();
+    } else {
+      _stepTimer?.cancel();
     }
   }
 
@@ -176,72 +213,102 @@ class _HomeScreenState extends State<HomeScreen>
   // HEALTH CONNECT
   // ==========================================
 
-  Future<void> _loadSteps() async
-  {
-    if (!mounted) return;
-
-    setState(()
-    {
-      _isLoadingSteps = true;
-      _stepsError = null;
-    });
-
-    try
-    {
-      final hasPermission = await healthClient.hasPermissions(
-        [HealthDataType.STEPS],
-        permissions: [HealthDataAccess.READ],
-      );
-
-      if (hasPermission != true)
-      {
-        if (mounted)
-        {
-          setState(()
-          {
-            _stepsError = 'Нет доступа к данным шагов';
-          });
-        }
-        return;
-      }
-
-      final now = DateTime.now();
-      final midnight = DateTime(now.year, now.month, now.day);
-      final totalSteps = await healthClient.getTotalStepsInInterval(
-        midnight,
-        now,
-      );
-
-      if (!mounted) return;
-
-      setState(()
-      {
-        _stepsToday = totalSteps ?? 0;
-        _stepsError = null;
+  Future<void> _loadSteps() async {
+    if (!mounted || _refreshingSteps || _isLoggingOut) return;
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) {
+      setState(() { _isLoadingSteps = false; _stepsError = 'Нет пользователя'; });
+      return;
+    }
+    _refreshingSteps = true;
+    final now = DateTime.now();
+    bool isCurrent() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId &&
+        DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
+    try {
+      final cached = await _stepService.cachedToday(userId, now);
+      if (!isCurrent()) return;
+      setState(() {
+        _stepsToday = cached?.count ?? 0;
+        _isLoadingSteps = cached == null;
       });
+      final day = await _stepService.refreshToday(userId, now);
+      if (!isCurrent()) return;
+      setState(() { _stepsToday = day.count; _stepsError = null; });
+      if (!_backgroundChecked && !_configuringBackground) {
+        unawaited(_configureBackground(userId));
+      }
+      final date = DailySteps.dateKey(now);
+      if (_lastStepHistoryDate != date || _lastStepHistoryUser != userId) {
+        try {
+          if (await _stepService.restorePreviousDays(userId, now)) {
+            _lastStepHistoryDate = date;
+            _lastStepHistoryUser = userId;
+          }
+        } catch (_) {
+          // Retry history on the next foreground refresh without hiding today.
+        }
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        setState(() { _stepsError = 'Данные не обновлены'; });
+      }
+    } finally {
+      _refreshingSteps = false;
+      if (mounted) setState(() { _isLoadingSteps = false; });
+      if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+        unawaited(_stepSync.tick(userId));
+        if (!_syncScheduled && !_schedulingSync) {
+          unawaited(_scheduleStepSync(userId));
+        }
+      }
     }
-    catch (error, stackTrace)
-    {
-      debugPrint('Step loading error: $error');
-      debugPrintStack(stackTrace: stackTrace);
+  }
 
-      if (mounted)
-      {
-        setState(()
-        {
-          _stepsError = 'Не удалось загрузить шаги';
-        });
+  Future<void> _scheduleStepSync(int userId) async {
+    _schedulingSync = true;
+    try {
+      // Initialize the encrypted database before another engine can open it.
+      await _stepService.cachedToday(userId, DateTime.now());
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+      _syncScheduled = await BackgroundStepService.instance.enableSync(userId);
+      if (_isLoggingOut && _syncScheduled) {
+        await BackgroundStepService.instance.cancelSync(userId);
+        _syncScheduled = false;
       }
+    } catch (_) {
+      // Retry registration on the next foreground read.
+    } finally {
+      _schedulingSync = false;
     }
-    finally
-    {
-      if (mounted)
-      {
-        setState(()
-        {
-          _isLoadingSteps = false;
-        });
+  }
+
+  Future<void> _configureBackground(int userId, {bool request = false}) async {
+    if (_configuringBackground || _isLoggingOut) return;
+    _configuringBackground = true;
+    _backgroundChecked = true;
+    try {
+      // Ensure the encryption key and schema exist before starting another engine.
+      await _stepService.cachedToday(userId, DateTime.now());
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+      _backgroundScheduled = await BackgroundStepService.instance.enable(
+        userId, requestPermission: request,
+      );
+      if (_isLoggingOut && _backgroundScheduled) {
+        await BackgroundStepService.instance.cancel(userId);
+        _backgroundScheduled = false;
       }
+      if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+        setState(() {});
+      }
+      if (request && mounted && !_isLoggingOut) {
+        _showMessage(_backgroundScheduled
+            ? 'Фоновое обновление шагов включено'
+            : 'Фоновое чтение недоступно или не разрешено');
+      }
+    } catch (_) {
+      if (request && mounted) _showMessage('Не удалось включить фоновое чтение');
+    } finally {
+      _configuringBackground = false;
     }
   }
 
@@ -291,7 +358,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   String _getProgressLabel()
   {
-    if (_stepsError != null) return 'Нет доступа';
+    if (_stepsError != null) return 'Не обновлено';
     final percent = _progress * 100;
     return '${percent.toStringAsFixed(1).replaceAll('.', ',')}%';
   }
@@ -528,6 +595,23 @@ class _HomeScreenState extends State<HomeScreen>
     });
 
     final messenger = ScaffoldMessenger.of(context);
+    final stepUserId = ApiClient.instance.currentUser?.id;
+    _stepTimer?.cancel();
+    _stepSync.stop();
+    if (stepUserId != null) {
+      try {
+        await BackgroundStepService.instance.cancelSync(stepUserId);
+      } catch (_) {
+        // The worker verifies the saved session before sending.
+      }
+    }
+    if (stepUserId != null) {
+      try {
+        await BackgroundStepService.instance.cancel(stepUserId);
+      } catch (_) {
+        // The worker also verifies the persisted account before reading/writing.
+      }
+    }
     String? warning;
 
     try
@@ -1103,6 +1187,20 @@ class _HomeScreenState extends State<HomeScreen>
               child: _buildStatistics(),
             ),
           ),
+          if (!_backgroundScheduled)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextButton(
+                  onPressed: () async {
+                    final userId = ApiClient.instance.currentUser?.id;
+                    if (userId == null || _isLoggingOut || _configuringBackground) return;
+                    await _configureBackground(userId, request: true);
+                  },
+                  child: const Text('Разрешить фоновое чтение шагов'),
+                ),
+              ),
+            ),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 13, 16, 0),

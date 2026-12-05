@@ -1,0 +1,100 @@
+diff --git a/mobile/lib/core/network/api_client.dart b/mobile/lib/core/network/api_client.dart
+index 559c19c..79134bb 100644
+--- a/mobile/lib/core/network/api_client.dart
++++ b/mobile/lib/core/network/api_client.dart
+@@ -476,56 +476,6 @@ class ApiClient {
+     }
+   }
+ 
+-  /// Синхронизирует итоговое количество шагов за календарный день.
+-  ///
+-  /// Backend выполняет UPSERT по паре user_id + step_date, поэтому повторная
+-  /// отправка того же дневного итога обновляет запись, а не начисляет шаги
+-  /// повторно.
+-  Future<DailyStepsSyncResult> syncDailySteps({
+-    required DateTime stepDate,
+-    required int stepCount,
+-  }) async {
+-    if (stepCount < 0 || stepCount > 250000) {
+-      throw const ApiException(
+-        'Количество шагов должно быть в диапазоне от 0 до 250 000.',
+-      );
+-    }
+-
+-    await _ensureCsrfToken();
+-
+-    final response = await _request(
+-      method: 'PUT',
+-      path: '/api/steps/daily',
+-      withCsrf: true,
+-      body: <String, dynamic>{
+-        'stepDate': _formatDate(stepDate),
+-        'stepCount': stepCount,
+-      },
+-    );
+-
+-    return DailyStepsSyncResult.fromJson(response);
+-  }
+-
+-  /// Получает сохранённый сервером итог шагов за указанный день.
+-  Future<DailyStepsSyncResult?> getDailySteps({
+-    required DateTime stepDate,
+-  }) async {
+-    final date = _formatDate(stepDate);
+-
+-    try {
+-      final response = await _request(
+-        method: 'GET',
+-        path: '/api/steps/daily?stepDate=$date',
+-      );
+-      return DailyStepsSyncResult.fromJson(response);
+-    } on ApiException catch (error) {
+-      if (error.statusCode == 404) {
+-        return null;
+-      }
+-      rethrow;
+-    }
+-  }
+-
+   Future<void> _ensureCsrfToken() async {
+     if (_csrfToken == null || _csrfToken!.isEmpty) {
+       await _refreshCsrfToken();
+@@ -837,38 +787,6 @@ class LudoUser {
+   }
+ }
+ 
+-class DailyStepsSyncResult {
+-  final DateTime stepDate;
+-  final int stepCount;
+-  final DateTime? syncedAt;
+-
+-  const DailyStepsSyncResult({
+-    required this.stepDate,
+-    required this.stepCount,
+-    required this.syncedAt,
+-  });
+-
+-  factory DailyStepsSyncResult.fromJson(Map<String, dynamic> json) {
+-    final rawDate = json['stepDate'];
+-    final rawCount = json['stepCount'];
+-    final rawSyncedAt = json['syncedAt'];
+-
+-    if (rawDate is! String || rawCount is! num) {
+-      throw const ApiException(
+-        'Сервер вернул некорректную статистику шагов.',
+-      );
+-    }
+-
+-    return DailyStepsSyncResult(
+-      stepDate: DateTime.parse(rawDate),
+-      stepCount: rawCount.toInt(),
+-      syncedAt: rawSyncedAt is String
+-          ? DateTime.tryParse(rawSyncedAt)
+-          : null,
+-    );
+-  }
+-}
+-
+ class UserParameters {
+   final double? heightCm;
+   final double? weightKg;

@@ -1,0 +1,902 @@
+diff --git a/mobile/integration_test/step_sync_storage_test.dart b/mobile/integration_test/step_sync_storage_test.dart
+new file mode 100644
+index 0000000..fed88db
+--- /dev/null
++++ b/mobile/integration_test/step_sync_storage_test.dart
+@@ -0,0 +1,72 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:integration_test/integration_test.dart';
++import 'package:mobile/core/database/local_database.dart';
++import 'package:mobile/features/step_tracking/models/daily_steps.dart';
++import 'package:mobile/features/step_tracking/repositories/step_repository.dart';
++import 'package:mobile/features/step_tracking/repositories/step_sync_repository.dart';
++import 'package:sqflite_sqlcipher/sqflite.dart';
++
++void main() {
++  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
++  const user = -900011, other = -900012;
++  const date = '2026-12-04', table = 'local_daily_steps';
++  final now = DateTime.utc(2026, 12, 4, 12);
++  final repo = StepRepository.instance;
++  final sync = StepSyncRepository();
++  late Database db;
++  DailySteps day(int count, {int id = user, int minutes = 0}) => DailySteps(
++    userId: id, date: date, count: count, source: 'health_connect',
++    updatedAt: now.add(Duration(minutes: minutes)));
++  Future<void> clean() async {
++    await db.delete(table, where: 'user_id IN (?, ?)', whereArgs: [user, other]);
++  }
++  setUp(() async { db = await LocalDatabase.instance.database; await clean(); });
++  tearDown(clean);
++
++  testWidgets('acknowledgement records server maximum but preserves local total', (_) async {
++    final d = await repo.save(day(500));
++    expect(await sync.confirm(d, 800, now), isTrue);
++    final result = (await repo.getDay(user, date))!;
++    expect(result.count, 500); expect(result.syncedStepCount, 800);
++    expect(result.syncedAt, now); expect(result.syncStatus, StepSyncStatus.synced);
++    expect(await sync.pending(user), isEmpty);
++  });
++  testWidgets('failed and interrupted records remain eligible; accounts isolated', (_) async {
++    final d = await repo.save(day(100));
++    await repo.save(day(900, id: other));
++    await sync.fail(d);
++    expect((await repo.getDay(user, date))!.syncStatus, StepSyncStatus.failed);
++    expect((await sync.pending(user)).single.count, 100);
++    await db.update(table, {'sync_status': 'SYNCING'}, where: 'user_id = ?', whereArgs: [user]);
++    expect((await sync.pending(user)).single.userId, user);
++  });
++  testWidgets('new reading during upload cannot be marked synced or failed by old request', (_) async {
++    final d = await repo.save(day(100));
++    await repo.save(day(200, minutes: 1));
++    expect(await sync.confirm(d, 100, now), isFalse);
++    await sync.fail(d);
++    final result = (await repo.getDay(user, date))!;
++    expect(result.count, 200); expect(result.syncStatus, StepSyncStatus.pending);
++  });
++  testWidgets('late failure cannot undo acknowledgement; smaller ack cannot reduce maximum', (_) async {
++    final d = await repo.save(day(100));
++    expect(await sync.confirm(d, 500, now), isTrue);
++    await sync.fail(d);
++    expect(await sync.confirm(d, 300, now), isTrue);
++    final result = (await repo.getDay(user, date))!;
++    expect(result.syncedStepCount, 500); expect(result.syncStatus, StepSyncStatus.synced);
++  });
++  testWidgets('new reading after successful upload returns to pending', (_) async {
++    final d = await repo.save(day(100));
++    await sync.confirm(d, 100, now);
++    await repo.save(day(250, minutes: 1));
++    final pending = (await sync.pending(user)).single;
++    expect(pending.count, 250); expect(pending.syncedStepCount, 100);
++    expect(pending.syncStatus, StepSyncStatus.pending);
++  });
++  testWidgets('invalid server count is never acknowledged', (_) async {
++    final d = await repo.save(day(100));
++    expect(await sync.confirm(d, 99, now), isFalse);
++    expect((await sync.pending(user)).single.syncStatus, StepSyncStatus.pending);
++  });
++}
+diff --git a/mobile/lib/features/home/screens/home_screen.dart b/mobile/lib/features/home/screens/home_screen.dart
+index 7a79e01..2fdc64f 100644
+--- a/mobile/lib/features/home/screens/home_screen.dart
++++ b/mobile/lib/features/home/screens/home_screen.dart
+@@ -15,6 +15,8 @@ import '../../profile/services/walk_reminder_notification_service.dart';
+ import '../../step_tracking/services/health_client.dart';
+ import '../../step_tracking/services/step_tracking_service.dart';
+ import '../../step_tracking/services/background_step_service.dart';
++import '../../step_tracking/services/step_sync_service.dart';
++import '../../step_tracking/services/step_sync_runtime.dart';
+ import '../../step_tracking/sources/health_connect_step_source.dart';
+ import '../../step_tracking/repositories/step_repository.dart';
+ import '../../step_tracking/models/daily_steps.dart';
+@@ -72,6 +74,9 @@ class _HomeScreenState extends State<HomeScreen>
+     HealthConnectStepSource(), StepRepository.instance,
+   );
+   Timer? _stepTimer;
++  final _stepSync = StepSyncCoordinator(StepSyncRuntime.run);
++  bool _syncScheduled = false;
++  bool _schedulingSync = false;
+   bool _refreshingSteps = false;
+   bool _backgroundScheduled = false;
+   bool _backgroundChecked = false;
+@@ -120,6 +125,7 @@ class _HomeScreenState extends State<HomeScreen>
+   void dispose()
+   {
+     _stepTimer?.cancel();
++    _stepSync.stop();
+     WidgetsBinding.instance.removeObserver(this);
+     _operationFeedbackTimer?.cancel();
+     _operationFeedbackEntry?.remove();
+@@ -134,6 +140,7 @@ class _HomeScreenState extends State<HomeScreen>
+   {
+     if (state == AppLifecycleState.resumed)
+     {
++      _stepSync.requestSoon();
+       _lastStepHistoryDate = null;
+       _backgroundScheduled = false;
+       _backgroundChecked = false;
+@@ -251,6 +258,30 @@ class _HomeScreenState extends State<HomeScreen>
+     } finally {
+       _refreshingSteps = false;
+       if (mounted) setState(() { _isLoadingSteps = false; });
++      if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
++        unawaited(_stepSync.tick(userId));
++        if (!_syncScheduled && !_schedulingSync) {
++          unawaited(_scheduleStepSync(userId));
++        }
++      }
++    }
++  }
++
++  Future<void> _scheduleStepSync(int userId) async {
++    _schedulingSync = true;
++    try {
++      // Initialize the encrypted database before another engine can open it.
++      await _stepService.cachedToday(userId, DateTime.now());
++      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
++      _syncScheduled = await BackgroundStepService.instance.enableSync(userId);
++      if (_isLoggingOut && _syncScheduled) {
++        await BackgroundStepService.instance.cancelSync(userId);
++        _syncScheduled = false;
++      }
++    } catch (_) {
++      // Retry registration on the next foreground read.
++    } finally {
++      _schedulingSync = false;
+     }
+   }
+ 
+@@ -576,6 +607,14 @@ class _HomeScreenState extends State<HomeScreen>
+     final messenger = ScaffoldMessenger.of(context);
+     final stepUserId = ApiClient.instance.currentUser?.id;
+     _stepTimer?.cancel();
++    _stepSync.stop();
++    if (stepUserId != null) {
++      try {
++        await BackgroundStepService.instance.cancelSync(stepUserId);
++      } catch (_) {
++        // The worker verifies the saved session before sending.
++      }
++    }
+     if (stepUserId != null) {
+       try {
+         await BackgroundStepService.instance.cancel(stepUserId);
+diff --git a/mobile/lib/features/step_tracking/repositories/step_sync_repository.dart b/mobile/lib/features/step_tracking/repositories/step_sync_repository.dart
+new file mode 100644
+index 0000000..c0cc7c4
+--- /dev/null
++++ b/mobile/lib/features/step_tracking/repositories/step_sync_repository.dart
+@@ -0,0 +1,64 @@
++import '../../../core/database/local_database.dart';
++import '../models/daily_steps.dart';
++import '../services/step_sync_service.dart';
++
++class StepSyncRepository implements StepSyncStore {
++  static const _table = 'local_daily_steps';
++  static const _key = 'user_id = ? AND step_date = ?';
++
++  bool _sameSnapshot(DailySteps current, DailySteps sent) =>
++      current.count == sent.count && current.source == sent.source &&
++      current.updatedAt.isAtSameMomentAs(sent.updatedAt);
++
++  @override
++  Future<List<DailySteps>> pending(int userId) async {
++    final db = await LocalDatabase.instance.database;
++    final rows = await db.query(_table,
++      where: 'user_id = ? AND (sync_status != ? OR synced_step_count IS NULL '
++          'OR step_count > synced_step_count)',
++      whereArgs: [userId, 'SYNCED'], orderBy: 'step_date ASC');
++    return rows.map(DailySteps.fromMap).toList();
++  }
++
++  @override
++  Future<bool> confirm(DailySteps sent, int serverCount, DateTime at) async {
++    if (serverCount < sent.count || serverCount < 0) return false;
++    final db = await LocalDatabase.instance.database;
++    // Collection can update the row while a request is in flight. Compare the
++    // version and update acknowledgement atomically, never the local total.
++    return db.transaction((txn) async {
++      final args = [sent.userId, sent.date];
++      final rows = await txn.query(_table, where: _key, whereArgs: args);
++      if (rows.isEmpty) return false;
++      final current = DailySteps.fromMap(rows.single);
++      if (!_sameSnapshot(current, sent)) return false;
++      final previous = current.syncedStepCount;
++      final previousAt = current.syncedAt;
++      await txn.update(_table, {
++        'sync_status': 'SYNCED',
++        'synced_step_count': previous != null && previous > serverCount
++            ? previous : serverCount,
++        'synced_at': (previousAt != null && previousAt.isAfter(at)
++            ? previousAt : at).toUtc().toIso8601String(),
++      }, where: _key, whereArgs: args);
++      return true;
++    });
++  }
++
++  @override
++  Future<void> fail(DailySteps sent) async {
++    final db = await LocalDatabase.instance.database;
++    await db.transaction((txn) async {
++      final args = [sent.userId, sent.date];
++      final rows = await txn.query(_table, where: _key, whereArgs: args);
++      if (rows.isEmpty) return;
++      final current = DailySteps.fromMap(rows.single);
++      // A late failure cannot undo another worker's acknowledgement or
++      // mark a newer reading failed.
++      if (!_sameSnapshot(current, sent) ||
++          current.syncStatus == StepSyncStatus.synced) return;
++      await txn.update(_table, {'sync_status': 'FAILED'},
++        where: _key, whereArgs: args);
++    });
++  }
++}
+diff --git a/mobile/lib/features/step_tracking/services/background_step_service.dart b/mobile/lib/features/step_tracking/services/background_step_service.dart
+index e071dcb..97c6dd1 100644
+--- a/mobile/lib/features/step_tracking/services/background_step_service.dart
++++ b/mobile/lib/features/step_tracking/services/background_step_service.dart
+@@ -9,21 +9,25 @@ import '../repositories/step_repository.dart';
+ import '../sources/health_connect_step_source.dart';
+ import 'health_client.dart';
+ import 'step_tracking_service.dart';
++import 'step_sync_runtime.dart';
++import 'step_sync_service.dart';
+ 
+ const backgroundStepTask = 'ludostep.steps.refresh';
++const backgroundSyncTask = 'ludostep.steps.sync.v1';
+ const _sessionUserKey = 'ludostep.session.user_id';
+ const _storage = FlutterSecureStorage();
+ 
+ Future<bool> _ownsSession(int userId) async =>
+     await _storage.read(key: _sessionUserKey) == userId.toString();
+ 
+-// A worker never requests permissions or accesses the REST API.
++// Collection and synchronization use separate tasks. Neither requests permissions.
+ @pragma('vm:entry-point')
+ void backgroundStepDispatcher() {
+   Workmanager().executeTask((task, input) async {
+-    if (task != backgroundStepTask) return true;
+     final userId = input?['userId'];
+     if (userId is! int || userId <= 0) return true;
++    if (task == backgroundSyncTask) return StepSyncRuntime.run(userId);
++    if (task != backgroundStepTask) return true;
+     final source = HealthConnectStepSource();
+     final service = StepTrackingService(source, _SessionStepRepository(userId));
+     return runBackgroundStepRefresh(
+@@ -114,6 +118,28 @@ class BackgroundStepService {
+     return true;
+   }
+ 
++  /// Sync does not depend on background Health Connect permissions.
++  Future<bool> enableSync(int userId) async {
++    if (!Platform.isAndroid || !await _ownsSession(userId)) return false;
++    await _initialize();
++    if (!await _ownsSession(userId)) return false;
++    await Workmanager().registerPeriodicTask(
++      '$backgroundSyncTask.$userId', backgroundSyncTask,
++      frequency: StepSyncCoordinator.interval,
++      initialDelay: StepSyncCoordinator.interval,
++      constraints: Constraints(networkType: NetworkType.connected),
++      inputData: {'userId': userId},
++      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
++    );
++    return true;
++  }
++
++  Future<void> cancelSync(int userId) async {
++    if (!Platform.isAndroid) return;
++    await _initialize();
++    await Workmanager().cancelByUniqueName('$backgroundSyncTask.$userId');
++  }
++
+   Future<void> cancel(int userId) async {
+     if (!Platform.isAndroid) return;
+     await _initialize();
+diff --git a/mobile/lib/features/step_tracking/services/step_sync_runtime.dart b/mobile/lib/features/step_tracking/services/step_sync_runtime.dart
+new file mode 100644
+index 0000000..fc0a6a8
+--- /dev/null
++++ b/mobile/lib/features/step_tracking/services/step_sync_runtime.dart
+@@ -0,0 +1,50 @@
++import 'package:flutter/foundation.dart';
++
++import '../repositories/step_sync_repository.dart';
++import 'step_sync_service.dart';
++import 'step_sync_transport.dart';
++
++class StepSyncRuntime {
++  // Single-flight per session within an isolate. Different isolates can send
++  // the same snapshot safely: PostgreSQL UPSERT and local transactions are
++  // idempotent. A new login must not wait on a previous session's batch.
++  static final Map<(int, String), Future<bool>> _running = {};
++
++  static Future<bool> run(int userId) async {
++    try {
++      final session = await StepSyncSession.read(userId);
++      if (session == null) {
++        debugPrint('LudoStep sync: skipped (no session)');
++        return true;
++      }
++      final key = (session.userId, session.cookie);
++      return await _running.putIfAbsent(key, () async {
++        try {
++          return await _runSession(session);
++        } finally {
++          _running.remove(key);
++        }
++      });
++    } catch (error) {
++      debugPrint('LudoStep sync: retry (${error.runtimeType})');
++      return false;
++    }
++  }
++
++  static Future<bool> _runSession(StepSyncSession session) async {
++    final client = StepSyncTransport(session: session, ownsSession: session.isCurrent);
++    var confirmed = 0;
++    try {
++      final ok = await StepSyncService(StepSyncRepository(), send: client.send,
++        ownsSession: session.isCurrent, onConfirmed: () { confirmed++; },
++        onFailure: (error) {
++          final code = error is StepSyncException ? error.statusCode : null;
++          debugPrint('LudoStep sync: failed (${code == null ? error.runtimeType : 'HTTP $code'})');
++        }).sync(session.userId);
++      debugPrint('LudoStep sync: ${ok ? 'completed' : 'retry'} (confirmed: $confirmed)');
++      return ok;
++    } finally {
++      client.close();
++    }
++  }
++}
+diff --git a/mobile/lib/features/step_tracking/services/step_sync_service.dart b/mobile/lib/features/step_tracking/services/step_sync_service.dart
+new file mode 100644
+index 0000000..67476cd
+--- /dev/null
++++ b/mobile/lib/features/step_tracking/services/step_sync_service.dart
+@@ -0,0 +1,108 @@
++import '../models/daily_steps.dart';
++
++abstract interface class StepSyncStore {
++  Future<List<DailySteps>> pending(int userId);
++  Future<bool> confirm(DailySteps sent, int serverCount, DateTime at);
++  Future<void> fail(DailySteps sent);
++}
++
++class StepSyncAck {
++  const StepSyncAck(this.date, this.count);
++  final String date;
++  final int count;
++}
++
++class StepSyncException implements Exception {
++  const StepSyncException({this.stopBatch = true, this.statusCode});
++  final bool stopBatch;
++  final int? statusCode;
++}
++
++/// Send absolute daily totals, never increments. A row is acknowledged only
++/// after a valid response, and only if the local snapshot is still current.
++class StepSyncService {
++  StepSyncService(this.store, {required this.send, required this.ownsSession,
++    DateTime Function()? clock, this.onConfirmed, this.onFailure})
++      : clock = clock ?? DateTime.now;
++
++  final StepSyncStore store;
++  final Future<StepSyncAck> Function(DailySteps) send;
++  final Future<bool> Function(int) ownsSession;
++  final DateTime Function() clock;
++  final void Function()? onConfirmed;
++  final void Function(Object)? onFailure;
++  final Map<int, Future<bool>> _running = {};
++
++  Future<bool> sync(int userId) => _running.putIfAbsent(userId, () async {
++    try {
++      return await _sync(userId);
++    } finally {
++      _running.remove(userId);
++    }
++  });
++
++  Future<bool> _sync(int userId) async {
++    if (userId <= 0 || !await ownsSession(userId)) return true;
++    var complete = true;
++    for (final day in await store.pending(userId)) {
++      if (!await ownsSession(userId)) return true;
++      if (day.userId != userId) {
++        complete = false;
++        continue;
++      }
++      try {
++        final ack = await send(day);
++        if (!await ownsSession(userId)) return true;
++        if (ack.date != day.date || ack.count < day.count || ack.count < 0) {
++          throw const StepSyncException(stopBatch: false);
++        }
++        if (!await store.confirm(day, ack.count, clock().toUtc())) {
++          complete = false;
++        } else {
++          onConfirmed?.call();
++        }
++      } catch (error) {
++        if (!await ownsSession(userId)) return true;
++        await store.fail(day);
++        onFailure?.call(error);
++        complete = false;
++        if (error is! StepSyncException || error.stopBatch) break;
++      }
++    }
++    return complete;
++  }
++}
++
++/// In-memory foreground cadence. Opening/resuming the screen requests an
++/// immediate attempt; failures are retried without increasing Health Connect reads.
++class StepSyncCoordinator {
++  StepSyncCoordinator(this.run, {DateTime Function()? clock})
++      : clock = clock ?? DateTime.now;
++  static const interval = Duration(hours: 3);
++  static const retryInterval = Duration(minutes: 5);
++  final Future<bool> Function(int) run;
++  final DateTime Function() clock;
++  DateTime? _next;
++  int? _userId;
++  Future<void>? _running;
++  bool _stopped = false;
++
++  void requestSoon() => _next = null;
++  void stop() { _stopped = true; }
++
++  Future<void> tick(int userId) async {
++    if (_stopped || userId <= 0) return;
++    if (_running != null) return;
++    if (_userId != userId) { _userId = userId; _next = null; }
++    if (_next != null && clock().isBefore(_next!)) return;
++    final task = _attempt(userId);
++    _running = task;
++    try { await task; } finally { _running = null; }
++  }
++
++  Future<void> _attempt(int userId) async {
++    var ok = false;
++    try { ok = await run(userId); } catch (_) { /* Retry later. */ }
++    _next = clock().add(ok ? interval : retryInterval);
++  }
++}
+diff --git a/mobile/lib/features/step_tracking/services/step_sync_transport.dart b/mobile/lib/features/step_tracking/services/step_sync_transport.dart
+new file mode 100644
+index 0000000..ef157b7
+--- /dev/null
++++ b/mobile/lib/features/step_tracking/services/step_sync_transport.dart
+@@ -0,0 +1,137 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++
++import '../models/daily_steps.dart';
++import 'step_sync_service.dart';
++
++/// Read-only snapshot of the existing authenticated session. Background work
++/// must not restore/clear/rotate the interactive client's cookie storage.
++class StepSyncSession {
++  const StepSyncSession(this.userId, this.cookie);
++  final int userId;
++  final String cookie;
++  static const _storage = FlutterSecureStorage();
++  static const _userKey = 'ludostep.session.user_id';
++  static const _cookieKey = 'ludostep.session.jsessionid';
++
++  static Future<StepSyncSession?> read(int userId) async {
++    final owner = await _storage.read(key: _userKey);
++    final cookie = await _storage.read(key: _cookieKey);
++    if (userId <= 0 || owner != '$userId' || cookie == null || cookie.isEmpty ||
++        !RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(cookie)) return null;
++    final session = StepSyncSession(userId, cookie);
++    return await session.isCurrent(userId) ? session : null;
++  }
++
++  Future<bool> isCurrent(int id) async => id == userId &&
++      await _storage.read(key: _userKey) == '$userId' &&
++      await _storage.read(key: _cookieKey) == cookie;
++}
++
++/// Dedicated transport used by both isolates. Same backend URL and existing
++/// JSESSIONID/CSRF contract; no cookie writes and no redirects.
++class StepSyncTransport {
++  StepSyncTransport({required this.session, required this.ownsSession,
++    String baseUrl = const String.fromEnvironment('LUDOSTEP_API_URL',
++      defaultValue: 'http://10.0.2.2:8080')}) : _baseUrl = baseUrl;
++
++  final StepSyncSession session;
++  final Future<bool> Function(int) ownsSession;
++  final String _baseUrl;
++  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
++  static const _timeout = Duration(seconds: 15);
++  bool _verified = false;
++  String? _csrf;
++  String _csrfHeader = 'X-CSRF-TOKEN';
++
++  Future<Map<String, dynamic>> _request(String method, String path,
++      {Map<String, dynamic>? body}) async {
++    if (!await ownsSession(session.userId)) throw const StepSyncException();
++    final request = await _client.openUrl(method,
++        Uri.parse('${_baseUrl.replaceFirst(RegExp(r'/+$'), '')}$path')).timeout(_timeout);
++    // Recheck after opening the connection, before writing credentials/body.
++    if (!await ownsSession(session.userId)) {
++      // Observe the aborted request to avoid an unhandled Future error.
++      request.done.then<void>((_) {}, onError: (Object _, StackTrace __) {});
++      request.abort();
++      throw const StepSyncException();
++    }
++    request.followRedirects = false;
++    request.headers.set(HttpHeaders.cookieHeader, 'JSESSIONID=${session.cookie}');
++    request.headers.set(HttpHeaders.acceptHeader, 'application/json');
++    if (body != null) {
++      request.headers.contentType = ContentType.json;
++      request.headers.set(_csrfHeader, _csrf!);
++      request.write(jsonEncode(body));
++    }
++    final response = await request.close().timeout(_timeout);
++    final text = await utf8.decoder.bind(response).join().timeout(_timeout);
++    // An expired session may receive a new anonymous JSESSIONID on CSRF GET.
++    // Never use it or overwrite the interactive session.
++    for (final cookie in response.cookies) {
++      if (cookie.name == 'JSESSIONID' && cookie.value != session.cookie) {
++        throw const StepSyncException(statusCode: 401);
++      }
++    }
++    final code = response.statusCode;
++    if (code != 200) {
++      throw StepSyncException(statusCode: code, stopBatch: code != 400 && code != 409 && code != 422);
++    }
++    final json = jsonDecode(text);
++    if (json is! Map<String, dynamic>) throw const StepSyncException();
++    return json;
++  }
++
++  Future<void> _verifyOwner() async {
++    // The existing login flow writes the cookie and user id as separate keys.
++    // Validate the pair on the server before transmitting any step totals.
++    final json = await _request('GET', '/api/users/${session.userId}');
++    if (json['id'] != session.userId) {
++      throw const StepSyncException(statusCode: 403);
++    }
++    _verified = true;
++  }
++
++  Future<void> _refreshCsrf() async {
++    final json = await _request('GET', '/api/users/csrf');
++    final token = json['token'];
++    final header = json['headerName'];
++    if (token is! String || token.isEmpty || header is! String ||
++        !RegExp(r'^X-[A-Za-z0-9-]+$', caseSensitive: false).hasMatch(header)) {
++      throw const StepSyncException();
++    }
++    _csrf = token;
++    _csrfHeader = header;
++  }
++
++  Future<StepSyncAck> send(DailySteps day) async {
++    if (day.userId != session.userId || day.count < 0 || day.count > 2147483647 ||
++        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(day.date)) {
++      throw const StepSyncException(stopBatch: false);
++    }
++    if (!_verified) await _verifyOwner();
++    if (_csrf == null) await _refreshCsrf();
++    Future<Map<String, dynamic>> put() => _request('PUT',
++        '/api/users/${day.userId}/daily-steps/${day.date}',
++        body: {'stepCount': day.count});
++    Map<String, dynamic> json;
++    try {
++      json = await put();
++    } on StepSyncException catch (error) {
++      if (error.statusCode != 403) rethrow;
++      // Retry CSRF once; a genuinely forbidden/expired session still fails.
++      await _refreshCsrf();
++      json = await put();
++    }
++    final date = json['stepDate'];
++    final count = json['stepCount'];
++    if (date is! String || count is! int) {
++      throw const StepSyncException(stopBatch: false);
++    }
++    return StepSyncAck(date, count);
++  }
++
++  void close() => _client.close(force: true);
++}
+diff --git a/mobile/test/step_tracking/step_sync_service_test.dart b/mobile/test/step_tracking/step_sync_service_test.dart
+new file mode 100644
+index 0000000..97b5299
+--- /dev/null
++++ b/mobile/test/step_tracking/step_sync_service_test.dart
+@@ -0,0 +1,168 @@
++import 'dart:async';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mobile/features/step_tracking/models/daily_steps.dart';
++import 'package:mobile/features/step_tracking/services/step_sync_service.dart';
++
++final now = DateTime.utc(2026, 12, 4, 12);
++DailySteps day(int count, {int user = 1, String date = '2026-12-04'}) =>
++    DailySteps(userId: user, date: date, count: count,
++      updatedAt: now, source: 'health_connect');
++
++class MemorySyncStore implements StepSyncStore {
++  final rows = <DailySteps>[];
++  final confirmations = <DailySteps, int>{};
++  final failures = <DailySteps>[];
++  bool changed = false;
++  @override
++  Future<List<DailySteps>> pending(int userId) async => rows
++      .where((d) => d.userId == userId && !confirmations.containsKey(d)).toList();
++  @override
++  Future<bool> confirm(DailySteps sent, int count, DateTime at) async {
++    if (changed) return false;
++    confirmations[sent] = count;
++    return true;
++  }
++  @override
++  Future<void> fail(DailySteps sent) async { failures.add(sent); }
++}
++
++void main() {
++  late MemorySyncStore store;
++  late bool owner;
++  late List<DailySteps> sent;
++  late Future<StepSyncAck> Function(DailySteps) response;
++  late StepSyncService service;
++
++  setUp(() {
++    store = MemorySyncStore();
++    owner = true;
++    sent = [];
++    response = (d) async => StepSyncAck(d.date, d.count);
++    service = StepSyncService(store, ownsSession: (_) async => owner,
++      clock: () => now, send: (d) { sent.add(d); return response(d); });
++  });
++
++  test('sends absolute totals for all pending dates, once after success', () async {
++    store.rows.addAll([day(0, date: '2026-12-03'), day(8500)]);
++    expect(await service.sync(1), isTrue);
++    expect(sent.map((d) => d.count), [0, 8500]);
++    expect(await service.sync(1), isTrue);
++    expect(sent.length, 2);
++  });
++  test('isolates accounts', () async {
++    store.rows.addAll([day(100), day(500, user: 2)]);
++    expect(await service.sync(1), isTrue);
++    expect(sent.single.userId, 1);
++  });
++  test('no session means no requests', () async {
++    store.rows.add(day(100)); owner = false;
++    expect(await service.sync(1), isTrue);
++    expect(sent, isEmpty);
++  });
++  test('network failure retains rows and retries later', () async {
++    store.rows.addAll([day(100), day(200, date: '2026-12-03')]);
++    response = (_) async => throw StateError('offline');
++    expect(await service.sync(1), isFalse);
++    expect(sent.length, 1);
++    expect(store.confirmations, isEmpty);
++    expect(store.failures.length, 1);
++    response = (d) async => StepSyncAck(d.date, d.count);
++    expect(await service.sync(1), isTrue);
++    expect(store.confirmations.length, 2);
++  });
++  test('lost response after server commit can be retried without incrementing', () async {
++    store.rows.add(day(800));
++    var serverTotal = 0;
++    var loseResponse = true;
++    response = (d) async {
++      if (d.count > serverTotal) serverTotal = d.count;
++      if (loseResponse) throw StateError('response lost');
++      return StepSyncAck(d.date, serverTotal);
++    };
++    expect(await service.sync(1), isFalse);
++    expect(serverTotal, 800);
++    expect(store.confirmations, isEmpty);
++    loseResponse = false;
++    expect(await service.sync(1), isTrue);
++    expect(serverTotal, 800);
++    expect(store.confirmations.values.single, 800);
++  });
++  test('401 stops batch and does not acknowledge', () async {
++    store.rows.addAll([day(100), day(200, date: '2026-12-03')]);
++    response = (_) async => throw const StepSyncException(statusCode: 401);
++    expect(await service.sync(1), isFalse);
++    expect(sent.length, 1);
++    expect(store.confirmations, isEmpty);
++  });
++  test('bad row does not block later valid dates', () async {
++    store.rows.addAll([day(100), day(200, date: '2026-12-03')]);
++    response = (d) async {
++      if (d.count == 100) throw const StepSyncException(stopBatch: false, statusCode: 400);
++      return StepSyncAck(d.date, d.count);
++    };
++    expect(await service.sync(1), isFalse);
++    expect(store.confirmations.values.single, 200);
++  });
++  test('server maximum is accepted without changing local reading', () async {
++    final d = day(300); store.rows.add(d);
++    response = (d) async => StepSyncAck(d.date, 900);
++    expect(await service.sync(1), isTrue);
++    expect(store.confirmations[d], 900);
++    expect(d.count, 300);
++  });
++  test('wrong date and lower server total are not acknowledged', () async {
++    store.rows.add(day(300));
++    response = (_) async => const StepSyncAck('2026-12-03', 500);
++    expect(await service.sync(1), isFalse);
++    response = (d) async => StepSyncAck(d.date, 299);
++    expect(await service.sync(1), isFalse);
++    expect(store.confirmations, isEmpty);
++    expect(store.failures.length, 2);
++  });
++  test('newer reading stays pending after delayed response', () async {
++    store.rows.add(day(300)); store.changed = true;
++    expect(await service.sync(1), isFalse);
++    expect(store.confirmations, isEmpty);
++  });
++  test('account change during request prevents local acknowledgement', () async {
++    store.rows.addAll([day(300), day(400, date: '2026-12-03')]);
++    response = (d) async { owner = false; return StepSyncAck(d.date, d.count); };
++    expect(await service.sync(1), isTrue);
++    expect(store.confirmations, isEmpty);
++    expect(sent.length, 1);
++  });
++  test('concurrent calls share one in-flight batch', () async {
++    store.rows.add(day(300));
++    final gate = Completer<StepSyncAck>();
++    response = (_) => gate.future;
++    final a = service.sync(1);
++    final b = service.sync(1);
++    expect(identical(a, b), isTrue);
++    gate.complete(const StepSyncAck('2026-12-04', 300));
++    expect(await a, isTrue);
++    expect(await b, isTrue);
++    expect(sent.length, 1);
++  });
++  test('foreground cadence: immediate, 3 hours, resume, logout', () async {
++    var time = now;
++    var calls = 0;
++    final c = StepSyncCoordinator((_) async { calls++; return true; }, clock: () => time);
++    await c.tick(1);
++    time = time.add(const Duration(hours: 2, minutes: 59));
++    await c.tick(1); expect(calls, 1);
++    time = time.add(const Duration(minutes: 1));
++    await c.tick(1); expect(calls, 2);
++    c.requestSoon(); await c.tick(1); expect(calls, 3);
++    c.stop(); c.requestSoon(); await c.tick(1); expect(calls, 3);
++  });
++  test('foreground retries after five minutes, not every minute', () async {
++    var time = now; var calls = 0;
++    final c = StepSyncCoordinator((_) async { calls++; return false; }, clock: () => time);
++    await c.tick(1);
++    time = time.add(const Duration(minutes: 4));
++    await c.tick(1); expect(calls, 1);
++    time = time.add(const Duration(minutes: 1));
++    await c.tick(1); expect(calls, 2);
++  });
++}
+diff --git a/mobile/test/step_tracking/step_sync_transport_test.dart b/mobile/test/step_tracking/step_sync_transport_test.dart
+new file mode 100644
+index 0000000..3d7f1ea
+--- /dev/null
++++ b/mobile/test/step_tracking/step_sync_transport_test.dart
+@@ -0,0 +1,115 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mobile/features/step_tracking/models/daily_steps.dart';
++import 'package:mobile/features/step_tracking/services/step_sync_service.dart';
++import 'package:mobile/features/step_tracking/services/step_sync_transport.dart';
++
++void main() {
++  late HttpServer server;
++  late StepSyncTransport transport;
++  late List<Map<String, dynamic>> requests;
++  late bool owner;
++  late bool rotateCookie;
++  late bool rejectFirstPut;
++  late bool malformed;
++  late bool wrongOwner;
++  late bool unauthorized;
++  late int puts;
++  final day = DailySteps(userId: 7, date: '2026-12-04', count: 8500,
++    updatedAt: DateTime.utc(2026, 12, 4), source: 'health_connect');
++
++  setUp(() async {
++    requests = []; owner = true; rotateCookie = false;
++    rejectFirstPut = false; malformed = false; puts = 0;
++    wrongOwner = false; unauthorized = false;
++    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
++    server.listen((request) async {
++      final body = await utf8.decoder.bind(request).join();
++      requests.add({'method': request.method, 'path': request.uri.path,
++        'cookie': request.headers.value(HttpHeaders.cookieHeader),
++        'csrf': request.headers.value('X-CSRF-TOKEN'), 'body': body});
++      request.response.headers.contentType = ContentType.json;
++      if (request.uri.path == '/api/users/7') {
++        if (unauthorized) {
++          request.response.statusCode = 401;
++          request.response.write('{}');
++        } else {
++          request.response.write(jsonEncode({'id': wrongOwner ? 8 : 7}));
++        }
++      } else if (request.method == 'GET') {
++        if (rotateCookie) request.response.cookies.add(Cookie('JSESSIONID', 'new-anonymous'));
++        request.response.write(jsonEncode({'token': 'csrf-value', 'headerName': 'X-CSRF-TOKEN'}));
++      } else {
++        puts++;
++        if (rejectFirstPut && puts == 1) {
++          request.response.statusCode = 403;
++          request.response.write('{}');
++        } else {
++          request.response.write(jsonEncode({'stepDate': day.date,
++            'stepCount': malformed ? '8500' : 9000}));
++        }
++      }
++      await request.response.close();
++    });
++    transport = StepSyncTransport(session: const StepSyncSession(7, 'session-7'),
++      ownsSession: (_) async => owner, baseUrl: 'http://127.0.0.1:${server.port}');
++  });
++  tearDown(() async { transport.close(); await server.close(force: true); });
++
++  test('real HTTP request follows Spring endpoint, cookie and CSRF contract', () async {
++    final result = await transport.send(day);
++    expect(result.date, day.date); expect(result.count, 9000);
++    expect(requests.length, 3);
++    expect(requests.first['path'], '/api/users/7');
++    expect(requests[1]['path'], '/api/users/csrf');
++    expect(requests.last['path'], '/api/users/7/daily-steps/2026-12-04');
++    expect(requests.last['method'], 'PUT');
++    expect(requests.map((r) => r['cookie']), everyElement('JSESSIONID=session-7'));
++    expect(requests.last['csrf'], 'csrf-value');
++    expect(jsonDecode(requests.last['body'] as String), {'stepCount': 8500});
++  });
++  test('owner and CSRF are checked once for a batch of daily totals', () async {
++    await transport.send(day);
++    await transport.send(day);
++    expect(requests.map((r) => r['method']), ['GET', 'GET', 'PUT', 'PUT']);
++    expect(puts, 2);
++  });
++  test('403 refreshes CSRF once and repeats the same absolute total', () async {
++    rejectFirstPut = true;
++    expect((await transport.send(day)).count, 9000);
++    expect(requests.map((r) => r['method']), ['GET', 'GET', 'PUT', 'GET', 'PUT']);
++    expect(requests[2]['body'], requests[4]['body']);
++  });
++  test('expired session cookie is never used for a PUT', () async {
++    rotateCookie = true;
++    await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
++    expect(requests.length, 2); expect(puts, 0);
++  });
++  test('wrong session owner is rejected before sending any totals', () async {
++    wrongOwner = true;
++    await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
++    expect(requests.length, 1); expect(puts, 0);
++  });
++  test('expired session is rejected before CSRF or PUT', () async {
++    unauthorized = true;
++    await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
++    expect(requests.length, 1); expect(puts, 0);
++  });
++  test('malformed response is rejected', () async {
++    malformed = true;
++    await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
++  });
++  test('session change prevents any request', () async {
++    owner = false;
++    await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
++    expect(requests, isEmpty);
++  });
++  test('a different account cannot be sent with this cookie', () async {
++    final other = DailySteps(userId: 8, date: day.date, count: day.count,
++      updatedAt: day.updatedAt, source: day.source);
++    await expectLater(transport.send(other), throwsA(isA<StepSyncException>()));
++    expect(requests, isEmpty);
++  });
++}
