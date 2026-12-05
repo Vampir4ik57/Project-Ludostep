@@ -166,7 +166,12 @@ CREATE TABLE items (
     name VARCHAR(120) NOT NULL,
     description TEXT,
     item_type VARCHAR(30) NOT NULL
-     CHECK (item_type IN ('avatar')),
+        CHECK (item_type IN (
+                             'avatar',
+                             'avatar_frame',
+                             'title',
+                             'profile_background'
+            ));
     rarity_id BIGINT REFERENCES rarities(id) ON DELETE RESTRICT,
     image_url TEXT,
     is_active BOOLEAN NOT NULL DEFAULT TRUE
