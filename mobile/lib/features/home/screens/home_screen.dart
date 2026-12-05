@@ -133,8 +133,6 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
   void didChangeAppLifecycleState(AppLifecycleState state)
   {
     if (state == AppLifecycleState.resumed && !_isLoggingOut)
