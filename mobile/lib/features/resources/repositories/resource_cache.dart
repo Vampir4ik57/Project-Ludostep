@@ -37,6 +37,7 @@ class ResourceCache {
   // Called in the SAME transaction as a step ACK. This also covers a process
   // dying just after the ACK but before the runtime can fetch its snapshot.
   Future<int> markDirtyInTransaction(DatabaseExecutor txn, int userId) async {
+    await LocalDatabase.ensureUser(txn, userId);
     await txn.insert(table, {'user_id': userId}, conflictAlgorithm: ConflictAlgorithm.ignore);
     await txn.rawUpdate('UPDATE $table SET generation = generation + 1 WHERE user_id = ?', [userId]);
     return (await _row(txn, userId))!['generation'] as int;

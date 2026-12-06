@@ -11,7 +11,7 @@ class LocalDatabase {
   static final instance = LocalDatabase._();
   static const name = 'ludostep-local.db';
   static const _keyName = 'ludostep.local.database.key.v1';
-  static const _version = 2;
+  static const _version = 3;
   final _storage = FlutterSecureStorage();
   Future<Database>? _opening;
 
@@ -46,30 +46,10 @@ class LocalDatabase {
         }
         await db.execute('PRAGMA foreign_keys = ON');
       },
-      onCreate: (db, version) async {
-        await db.execute('''CREATE TABLE local_daily_steps (
-          user_id INTEGER NOT NULL,
-          step_date TEXT NOT NULL,
-          step_count INTEGER NOT NULL CHECK(step_count >= 0),
-          synced_step_count INTEGER CHECK(synced_step_count >= 0),
-          source TEXT NOT NULL,
-          sync_status TEXT NOT NULL DEFAULT 'PENDING'
-            CHECK(sync_status IN ('PENDING','SYNCING','SYNCED','FAILED')),
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          synced_at TEXT,
-          PRIMARY KEY(user_id, step_date)
-        )''');
-        await db.execute('CREATE INDEX idx_daily_steps_sync_status '
-            'ON local_daily_steps(user_id, sync_status)');
-        await _createResourceState(db);
-      },
+      onCreate: (db, version) => createSchema(db),
       onUpgrade: (db, oldVersion, newVersion) async {
-        if (oldVersion == 1 && newVersion == 2) {
-          await _createResourceState(db);
-        } else {
-          throw UnsupportedError('Нет миграции $oldVersion → $newVersion');
-        }
+        if (oldVersion == 1) await _createResourceState(db);
+        if (oldVersion < 3) await migrateToV3(db);
       },
     );
     try {
@@ -81,13 +61,85 @@ class LocalDatabase {
     }
   }
 
-  Future<void> _createResourceState(Database db) async {
+  static Future<void> createSchema(DatabaseExecutor db) async {
+    await _createProfileTables(db);
+    await db.execute('''CREATE TABLE local_daily_steps (
+      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      step_date TEXT NOT NULL,
+      step_count INTEGER NOT NULL CHECK(step_count >= 0),
+      synced_step_count INTEGER CHECK(synced_step_count >= 0),
+      source TEXT NOT NULL,
+      sync_status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK(sync_status IN ('PENDING','SYNCING','SYNCED','FAILED')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      synced_at TEXT,
+      PRIMARY KEY(user_id, step_date)
+    )''');
+    await db.execute('CREATE INDEX idx_daily_steps_sync_status '
+        'ON local_daily_steps(user_id, sync_status)');
+    await _createResourceState(db, linked: true);
+  }
+
+  static Future<void> _createResourceState(DatabaseExecutor db, {bool linked = false}) async {
     await db.execute('''CREATE TABLE local_resource_state (
-      user_id INTEGER PRIMARY KEY,
+      user_id INTEGER PRIMARY KEY ${linked ? "REFERENCES local_user_profile(user_id) ON DELETE RESTRICT" : ""},
       snapshot TEXT,
       generation INTEGER NOT NULL DEFAULT 0,
       clean_generation INTEGER NOT NULL DEFAULT 0
     )''');
+  }
+
+  static Future<void> ensureUser(DatabaseExecutor db, int userId) async {
+    await db.insert('local_user_profile', {'user_id': userId},
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  static Future<void> _createProfileTables(DatabaseExecutor db) async {
+    await db.execute('''CREATE TABLE local_user_profile (
+      user_id INTEGER PRIMARY KEY,
+      profile_json TEXT,
+      parameters_json TEXT,
+      avatar BLOB,
+      profile_completed INTEGER NOT NULL DEFAULT 0 CHECK(profile_completed IN (0,1)),
+      updated_at TEXT
+    )''');
+    await db.execute('''CREATE TABLE local_user_settings (
+      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      category TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      PRIMARY KEY(user_id, category)
+    )''');
+  }
+
+  // Called inside sqflite's upgrade transaction. No data or ACK is discarded.
+  static Future<void> migrateToV3(DatabaseExecutor db) async {
+    await _createProfileTables(db);
+    await db.execute('INSERT INTO local_user_profile(user_id) '
+        'SELECT user_id FROM local_daily_steps UNION SELECT user_id FROM local_resource_state');
+    await db.execute('DROP INDEX IF EXISTS idx_daily_steps_sync_status');
+    await db.execute('ALTER TABLE local_daily_steps RENAME TO old_daily_steps_v2');
+    await db.execute('''CREATE TABLE local_daily_steps (
+      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      step_date TEXT NOT NULL,
+      step_count INTEGER NOT NULL CHECK(step_count >= 0),
+      synced_step_count INTEGER CHECK(synced_step_count >= 0),
+      source TEXT NOT NULL,
+      sync_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(sync_status IN ('PENDING','SYNCING','SYNCED','FAILED')),
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, synced_at TEXT,
+      PRIMARY KEY(user_id, step_date)
+    )''');
+    await db.execute('INSERT INTO local_daily_steps SELECT user_id, step_date, step_count, '
+        'synced_step_count, source, sync_status, created_at, updated_at, synced_at FROM old_daily_steps_v2');
+    await db.execute('DROP TABLE old_daily_steps_v2');
+    await db.execute('CREATE INDEX idx_daily_steps_sync_status ON local_daily_steps(user_id, sync_status)');
+    await db.execute('ALTER TABLE local_resource_state RENAME TO old_resource_state_v2');
+    await _createResourceState(db, linked: true);
+    await db.execute('INSERT INTO local_resource_state SELECT user_id, snapshot, generation, clean_generation FROM old_resource_state_v2');
+    await db.execute('DROP TABLE old_resource_state_v2');
+    if ((await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
+      throw StateError('Нарушена целостность локальной базы');
+    }
   }
 
   /// Copy the old development database before removing its plaintext files.
@@ -99,6 +151,7 @@ class LocalDatabase {
       final rows = await old.query('local_daily_steps');
       await db.transaction((txn) async {
         for (final row in rows) {
+          await ensureUser(txn, row['user_id'] as int);
           await txn.insert('local_daily_steps', {
             ...row,
             'created_at': row['updated_at'],

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../../../core/database/local_settings_cache.dart';
 
 /// Local appearance choices for one Ludo-Step account.
 /// Unlock states are currently demo data until cosmetics are connected
@@ -59,12 +59,10 @@ class AppearancePreferencesStore {
   static final AppearancePreferencesStore instance =
       AppearancePreferencesStore._();
 
-  static const FlutterSecureStorage _storage = FlutterSecureStorage();
-
   String _keyForUser(int userId) => 'ludostep.preferences.appearance.$userId';
 
   Future<AppearancePreferences> load(int userId) async {
-    final raw = await _storage.read(key: _keyForUser(userId));
+    final raw = await LocalSettingsCache.instance.read(userId, _keyForUser(userId));
     if (raw == null || raw.isEmpty) return const AppearancePreferences();
 
     try {
@@ -80,9 +78,9 @@ class AppearancePreferencesStore {
   }
 
   Future<void> save(int userId, AppearancePreferences preferences) async {
-    await _storage.write(
-      key: _keyForUser(userId),
-      value: jsonEncode(preferences.toJson()),
+    await LocalSettingsCache.instance.write(
+      userId, _keyForUser(userId),
+      jsonEncode(preferences.toJson()),
     );
   }
 }

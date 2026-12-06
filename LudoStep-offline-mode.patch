@@ -1,0 +1,2113 @@
+diff --git a/README_OFFLINE.md b/README_OFFLINE.md
+new file mode 100644
+index 0000000..20749a7
+--- /dev/null
++++ b/README_OFFLINE.md
+@@ -0,0 +1,72 @@
++# LudoStep — автономный режим (SQLCipher v3)
++
++База патча: `Project-Ludostep-main(4).zip` + первый и второй этапы игрового ресурса.
++Изменения только в Flutter, без серверной миграции, изменения срока сессии,
++игровых интервалов, начислений, каталога бонусов и косметического инвентаря.
++Офлайн-назначение существующих демонстрационных множителей блокируется.
++
++## Установка
++
++Из корня проекта:
++
++```powershell
++git apply --check --ignore-space-change .\LudoStep-offline-mode.patch
++if ($LASTEXITCODE -eq 0) { git apply --ignore-space-change .\LudoStep-offline-mode.patch }
++cd mobile
++flutter pub get
++flutter analyze
++flutter test
++```
++
++При первом запуске после обновления требуется одно успешное онлайн-восстановление
++полностью заполненного профиля. Не очищайте данные приложения: SQLCipher автоматически
++переходит с v2 на v3 (v1 также поддерживается). Сначала проверьте на тестовом устройстве.
++Родительские строки для старых `user_id` не являются авторизацией. Настройки из Secure
++Storage переносятся при первом чтении и затем сохраняются в SQLCipher. Существующий
++баланс отображается из последнего снимка и локальных шагов; до первого снимка баланс
++может оставаться неизвестным. Фото кешируется при успешной загрузке.
++
++`local_user_profile(user_id)` — родитель `local_daily_steps`, `local_resource_state`
++и `local_user_settings`, все с FK `ON DELETE RESTRICT`. Миграция переносит исходные
++строки, ACK, версии и поколения снимка, включая неподтверждённые записи.
++
++## Сессия
++
++- Нет сети: ранее сохранённый активный аккаунт и полный кеш позволяют открыть главный экран.
++- Backend недоступен: переход к кешу после сетевой ошибки/тайм-аута или ответа 5xx.
++- 401/403 при проверке владельца: удалить серверный cookie, сохранить локального владельца,
++  прекратить отправку данных; шагомер и локальный ресурс продолжают работать.
++- Кнопка «Войти» открывает диалог повторного входа именно в тот же аккаунт. Неверный пароль,
++  отмена или потеря сети не удаляют кеш и не закрывают шагомер. После успеха запускается
++  синхронизация. Если email изменён на другом устройстве, можно выйти и войти с новым email.
++- 404 при проверке профиля или несовпадающий ID: запретить локальный доступ, сохранить
++  накопленные строки в БД. Явный выход также отзывает локального владельца и cookie.
++- Локальные настройки, текущие рамка/титул/фон и сохранённая фотография доступны без сети.
++  Серверные операции требуют подтверждения сессии. Серверный инвентарь не реализуется.
++
++## Тесты
++
++```powershell
++flutter test integration_test/offline_storage_test.dart -d 61cdc3ca
++flutter test integration_test/offline_session_test.dart -d 61cdc3ca
++flutter test integration_test/resource_storage_test.dart -d 61cdc3ca
++flutter test integration_test/step_storage_test.dart -d 61cdc3ca
++flutter test integration_test/step_sync_storage_test.dart -d 61cdc3ca
++```
++
++Новые тесты сессии и миграции используют отдельные зашифрованные базы и отдельные
++ключи сессии, не рабочие профили. Тесты сессии используют локальный HTTP-сервер,
++а не реальный Java backend; требуются Android debug / работающий SQLCipher.
++
++Ручная проверка: после успешного онлайн-запуска отключить сеть, полностью закрыть
++приложение и открыть снова. Проверить шаги, баланс, аватар и настройки; походить,
++сменить сутки, восстановить сеть. Повторить при выключенном backend и истёкшей
++сессии. При ошибке пароля проверить сохранение главного экрана и локального владельца;
++после успешного повторного входа проверить начисление ровно один раз. Выйти без сети,
++перезапустить и убедиться, что старый профиль не открывается. Войти в другой аккаунт
++и проверить изоляцию кеша, затем вернуться в исходный аккаунт.
++
++Без подключения нет способа проверить, была ли сессия отозвана или аккаунт удалён
++на сервере. Офлайн-доступ — только к локальным данным, не серверная авторизация.
++Фоновое выполнение зависит от Android и разрешений Health Connect; ресурс за пропущенные
++дни восстанавливается в рамках уже существующего алгоритма истории шагов.
+diff --git a/mobile/integration_test/offline_session_test.dart b/mobile/integration_test/offline_session_test.dart
+new file mode 100644
+index 0000000..2be5dd7
+--- /dev/null
++++ b/mobile/integration_test/offline_session_test.dart
+@@ -0,0 +1,196 @@
++import 'dart:convert';
++import 'dart:io';
++import 'dart:typed_data';
++
++import 'package:connectivity_plus/connectivity_plus.dart';
++import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:integration_test/integration_test.dart';
++import 'package:mobile/core/database/local_database.dart';
++import 'package:mobile/core/database/local_profile_cache.dart';
++import 'package:mobile/core/network/api_client.dart';
++import 'package:sqflite_sqlcipher/sqflite.dart';
++
++const _user = 101;
++const _other = 102;
++const _profile = <String, dynamic>{'id': _user, 'displayName': 'Offline A', 'email': 'a@example.test'};
++const _parameters = <String, dynamic>{'heightCm': 170, 'weightKg': 65,
++  'birthDate': '2000-01-01', 'gender': 'Мужской'};
++const _storage = FlutterSecureStorage();
++
++void main() {
++  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
++  late Database db;
++  late LocalProfileCache cache;
++  late String path, prefix;
++  late HttpServer server;
++  late ApiClient client;
++  late List<ApiClient> clients;
++  late bool network;
++  late int protectedStatus, requests;
++
++  ApiClient newClient() {
++    final c = ApiClient.forTesting(baseUrl: 'http://127.0.0.1:${server.port}',
++      storagePrefix: prefix, checkConnectivity: () async => [
++        network ? ConnectivityResult.wifi : ConnectivityResult.none,
++      ], profileCache: cache);
++    clients.add(c);
++    return c;
++  }
++
++  Future<void> seedOwner({int userId = _user, bool withCookie = true}) async {
++    await _storage.write(key: '$prefix.user_id', value: '$userId');
++    if (withCookie) await _storage.write(key: '$prefix.jsessionid', value: 'authenticated');
++  }
++
++  Future<void> seedProfile({int userId = _user}) => cache.saveCompleteProfile(userId,
++    {..._profile, 'id': userId}, _parameters);
++
++  setUp(() async {
++    final unique = DateTime.now().microsecondsSinceEpoch;
++    path = '${await getDatabasesPath()}/ludostep-offline-session-test-$unique.db';
++    prefix = 'ludostep.test.offline.$unique';
++    db = await openDatabase(path, password: 'isolated-offline-session-test-key',
++      singleInstance: false, version: 3,
++      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
++      onCreate: (db, _) => LocalDatabase.createSchema(db));
++    cache = LocalProfileCache(openDatabase: () async => db);
++    network = false;
++    protectedStatus = 200;
++    requests = 0;
++    clients = [];
++    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
++    server.listen((request) async {
++      requests++;
++      final response = request.response;
++      response.headers.contentType = ContentType.json;
++      final path = request.uri.path;
++      if (path == '/api/users/csrf') {
++        response.cookies.add(Cookie('JSESSIONID', 'anonymous'));
++        response.write(jsonEncode({'token': 'csrf', 'headerName': 'X-CSRF-TOKEN'}));
++      } else if (path == '/api/users/login' && request.method == 'POST') {
++        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
++        if (body['email'] != _profile['email'] || body['password'] != 'correct' ||
++            request.headers.value('X-CSRF-TOKEN') != 'csrf') {
++          response.statusCode = 401;
++        } else {
++          protectedStatus = 200;
++          response.cookies.add(Cookie('JSESSIONID', 'renewed'));
++          response.write(jsonEncode(_profile));
++        }
++      } else if (path == '/api/users/$_user' || path == '/api/users/$_user/parameters') {
++        final authenticated = request.cookies.any((c) => c.name == 'JSESSIONID' &&
++          (c.value == 'authenticated' || c.value == 'renewed'));
++        response.statusCode = authenticated ? protectedStatus : 401;
++        if (response.statusCode == 200) {
++          response.write(jsonEncode(path.endsWith('/parameters') ? _parameters : _profile));
++        }
++      } else {
++        response.statusCode = 404;
++      }
++      await response.close();
++    });
++    client = newClient();
++  });
++
++  tearDown(() async {
++    for (final c in clients) { c.closeForTesting(); }
++    await server.close(force: true);
++    await _storage.delete(key: '$prefix.user_id');
++    await _storage.delete(key: '$prefix.jsessionid');
++    await db.close();
++    await deleteDatabase(path);
++  });
++
++  testWidgets('cold offline start uses complete profile and avatar without HTTP', (_) async {
++    await seedOwner(); await seedProfile();
++    await cache.saveAvatar(_user, Uint8List.fromList([1, 2, 3]));
++    final restored = await client.restoreSession();
++    expect(restored?.user.id, _user);
++    expect(restored?.profileCompleted, isTrue);
++    expect(client.connection, SessionConnection.offline);
++    expect((await client.getParameters(userId: _user)).heightCm, 170);
++    expect(await client.getAvatarBytes(userId: _user), [1, 2, 3]);
++    expect(await client.getAvatarBytes(userId: _other), isNull);
++    await expectLater(client.getParameters(userId: _other), throwsA(isA<ApiException>()));
++    expect(await client.verifyOnline(_user), isFalse);
++    await expectLater(client.updateAccount(userId: _user, displayName: 'new', email: 'new@example.test'), throwsA(isA<ApiException>()));
++    expect(requests, 0);
++  });
++
++  testWidgets('placeholder alone cannot authorize an offline start', (_) async {
++    await seedOwner(); await LocalDatabase.ensureUser(db, _user);
++    await expectLater(client.restoreSession(), throwsA(isA<ApiException>()));
++    expect(client.currentUser, isNull);
++    expect(requests, 0);
++  });
++
++  testWidgets('complete profile with no active owner cannot start a session', (_) async {
++    await seedProfile();
++    expect(await client.restoreSession(), isNull);
++    expect(requests, 0);
++  });
++
++  testWidgets('online session populates the cache; a new client can restore offline', (_) async {
++    await seedOwner(); network = true;
++    expect((await client.restoreSession())?.user.id, _user);
++    expect(client.connection, SessionConnection.online);
++    expect((await cache.read(_user))?['profile_completed'], 1);
++    expect(requests, 2);
++    network = false;
++    final restarted = newClient();
++    expect((await restarted.restoreSession())?.user.id, _user);
++    expect(restarted.connection, SessionConnection.offline);
++    expect(requests, 2);
++  });
++
++  testWidgets('backend failure preserves session and reconnect verifies owner', (_) async {
++    await seedOwner(); await seedProfile(); network = true; protectedStatus = 503;
++    expect((await client.restoreSession())?.user.id, _user);
++    expect(client.connection, SessionConnection.unavailable);
++    expect(await _storage.read(key: '$prefix.jsessionid'), 'authenticated');
++    protectedStatus = 200;
++    expect(await client.recoverConnection(_user), isTrue);
++    expect(client.connection, SessionConnection.online);
++  });
++
++  testWidgets('expired session keeps owner; wrong password does not delete profile or cookie owner', (_) async {
++    await seedOwner(); await seedProfile(); network = true; protectedStatus = 401;
++    expect((await client.restoreSession())?.user.id, _user);
++    expect(client.connection, SessionConnection.expired);
++    expect(await _storage.read(key: '$prefix.user_id'), '$_user');
++    expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
++    await expectLater(client.reauthenticate(userId: _user, password: 'wrong'), throwsA(isA<ApiException>()));
++    expect(client.currentUser?.id, _user);
++    expect(client.connection, SessionConnection.expired);
++    expect(await _storage.read(key: '$prefix.user_id'), '$_user');
++    expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
++    expect((await cache.read(_user))?['profile_completed'], 1);
++    final restarted = newClient(); network = false;
++    expect((await restarted.restoreSession())?.user.id, _user);
++    expect(restarted.connection, SessionConnection.expired);
++    network = true;
++    await client.reauthenticate(userId: _user, password: 'correct');
++    expect(client.connection, SessionConnection.online);
++    expect(await _storage.read(key: '$prefix.jsessionid'), 'renewed');
++  });
++
++  testWidgets('explicit offline logout revokes access without deleting local profile', (_) async {
++    await seedOwner(); await seedProfile();
++    await client.restoreSession();
++    await expectLater(client.logout(), throwsA(isA<ApiException>()));
++    expect(client.currentUser, isNull);
++    expect(await _storage.read(key: '$prefix.user_id'), isNull);
++    expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
++    expect((await cache.read(_user))?['profile_completed'], 1);
++    expect(await newClient().restoreSession(), isNull);
++  });
++
++  testWidgets('404 invalidates local access but leaves existing encrypted rows intact', (_) async {
++    await seedOwner(); await seedProfile(); network = true; protectedStatus = 404;
++    expect(await client.restoreSession(), isNull);
++    expect(await _storage.read(key: '$prefix.user_id'), isNull);
++    expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
++    expect((await cache.read(_user))?['profile_completed'], 1);
++  });
++}
+diff --git a/mobile/integration_test/offline_storage_test.dart b/mobile/integration_test/offline_storage_test.dart
+new file mode 100644
+index 0000000..7b0d7f4
+--- /dev/null
++++ b/mobile/integration_test/offline_storage_test.dart
+@@ -0,0 +1,143 @@
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:integration_test/integration_test.dart';
++import 'package:mobile/core/database/local_database.dart';
++import 'package:mobile/core/database/local_profile_cache.dart';
++import 'package:mobile/core/database/local_settings_cache.dart';
++import 'package:sqflite_sqlcipher/sqflite.dart';
++
++const _password = 'isolated-offline-integration-test-key';
++const _day = '2026-12-06';
++const _time = '2026-12-06T12:00:00.000Z';
++const _profile = <String, dynamic>{'id': 101, 'displayName': 'User A', 'email': 'a@example.test'};
++const _parameters = <String, dynamic>{'heightCm': 170, 'weightKg': 65,
++  'birthDate': '2000-01-01', 'gender': 'Мужской'};
++
++// Exact v2 shape, deliberately without parent rows or foreign keys.
++Future<void> _createV2(Database db) async {
++  await db.execute('''CREATE TABLE local_daily_steps (
++    user_id INTEGER NOT NULL, step_date TEXT NOT NULL,
++    step_count INTEGER NOT NULL CHECK(step_count >= 0),
++    synced_step_count INTEGER CHECK(synced_step_count >= 0),
++    source TEXT NOT NULL, sync_status TEXT NOT NULL DEFAULT 'PENDING'
++      CHECK(sync_status IN ('PENDING','SYNCING','SYNCED','FAILED')),
++    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, synced_at TEXT,
++    PRIMARY KEY(user_id, step_date)
++  )''');
++  await db.execute('CREATE INDEX idx_daily_steps_sync_status ON local_daily_steps(user_id, sync_status)');
++  await db.execute('''CREATE TABLE local_resource_state (
++    user_id INTEGER PRIMARY KEY, snapshot TEXT,
++    generation INTEGER NOT NULL DEFAULT 0, clean_generation INTEGER NOT NULL DEFAULT 0
++  )''');
++}
++
++Map<String, Object?> _step(int id, {String status = 'PENDING', int count = 8550}) => {
++  'user_id': id, 'step_date': _day, 'step_count': count,
++  'synced_step_count': 2000, 'source': 'health_connect', 'sync_status': status,
++  'created_at': _time, 'updated_at': _time, 'synced_at': _time,
++};
++
++Future<void> _configure(Database db) async {
++  final cipher = await db.rawQuery('PRAGMA cipher_version');
++  expect(cipher, isNotEmpty);
++  await db.execute('PRAGMA foreign_keys = ON');
++}
++
++void main() {
++  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
++  late String path;
++  Database? db;
++  setUp(() async {
++    path = '${await getDatabasesPath()}/ludostep-offline-test-${DateTime.now().microsecondsSinceEpoch}.db';
++  });
++  tearDown(() async {
++    await db?.close();
++    db = null;
++    await deleteDatabase(path);
++  });
++
++  Future<Database> fresh() async => db = await openDatabase(path, password: _password,
++    version: 3, singleInstance: false, onConfigure: _configure,
++    onCreate: (db, _) => LocalDatabase.createSchema(db));
++
++  testWidgets('SQLCipher v2 to v3 preserves all rows, ACKs and resource generations', (_) async {
++    db = await openDatabase(path, password: _password, version: 2,
++      singleInstance: false, onConfigure: _configure, onCreate: (db, _) => _createV2(db));
++    final old = db!;
++    final expectedSteps = [_step(101), _step(102, status: 'SYNCING'),
++      _step(103, status: 'FAILED'), _step(104, status: 'SYNCED', count: 2000)];
++    for (final row in expectedSteps) { await old.insert('local_daily_steps', row); }
++    final expectedResources = <Map<String, Object?>>[
++      {'user_id': 101, 'snapshot': '{"balance":85}', 'generation': 7, 'clean_generation': 6},
++      {'user_id': 105, 'snapshot': null, 'generation': 3, 'clean_generation': 0},
++    ];
++    for (final row in expectedResources) { await old.insert('local_resource_state', row); }
++    await old.close(); db = null;
++    db = await openDatabase(path, password: _password, version: 3,
++      singleInstance: false, onConfigure: _configure,
++      onUpgrade: (db, _, __) => LocalDatabase.migrateToV3(db));
++    final migrated = db!;
++    expect(await migrated.getVersion(), 3);
++    expect(await migrated.query('local_daily_steps', orderBy: 'user_id'), expectedSteps);
++    expect(await migrated.query('local_resource_state', orderBy: 'user_id'), expectedResources);
++    expect((await migrated.query('local_user_profile', orderBy: 'user_id')).map((r) => r['user_id']),
++      [101, 102, 103, 104, 105]);
++    expect((await migrated.query('local_user_profile')).every((r) => r['profile_completed'] == 0 && r['profile_json'] == null), isTrue);
++    expect(await migrated.rawQuery('PRAGMA foreign_key_check'), isEmpty);
++    expect(await migrated.rawQuery('PRAGMA foreign_key_list(local_daily_steps)'), isNotEmpty);
++    expect(await migrated.rawQuery('PRAGMA foreign_key_list(local_resource_state)'), isNotEmpty);
++  });
++
++  testWidgets('fresh v3 enforces ownership and RESTRICT for all child tables', (_) async {
++    final d = await fresh();
++    await expectLater(d.insert('local_daily_steps', _step(101)), throwsA(isA<DatabaseException>()));
++    await expectLater(d.insert('local_resource_state', {'user_id': 101}), throwsA(isA<DatabaseException>()));
++    await expectLater(d.insert('local_user_settings', {'user_id': 101, 'category': 'a', 'value_json': '{}'}), throwsA(isA<DatabaseException>()));
++    await LocalDatabase.ensureUser(d, 101);
++    await d.insert('local_daily_steps', _step(101));
++    await d.insert('local_resource_state', {'user_id': 101});
++    await d.insert('local_user_settings', {'user_id': 101, 'category': 'a', 'value_json': '{}'});
++    await expectLater(d.delete('local_user_profile', where: 'user_id = ?', whereArgs: [101]), throwsA(isA<DatabaseException>()));
++    expect(await d.rawQuery('PRAGMA foreign_key_check'), isEmpty);
++  });
++
++  testWidgets('completing a placeholder does not replace steps or resource state', (_) async {
++    final d = await fresh();
++    final cache = LocalProfileCache(openDatabase: () async => d);
++    await LocalDatabase.ensureUser(d, 101);
++    await d.insert('local_daily_steps', _step(101));
++    await d.insert('local_resource_state', {'user_id': 101, 'generation': 4});
++    await cache.saveCompleteProfile(101, _profile, _parameters);
++    await cache.saveAvatar(101, Uint8List.fromList([1, 2, 3]));
++    final row = (await cache.read(101))!;
++    expect(jsonDecode(row['profile_json'] as String), _profile);
++    expect(jsonDecode(row['parameters_json'] as String), _parameters);
++    expect(row['profile_completed'], 1);
++    expect(row['avatar'], [1, 2, 3]);
++    expect(await cache.read(102), isNull);
++    expect((await d.query('local_daily_steps')).single['step_count'], 8550);
++    expect((await d.query('local_resource_state')).single['generation'], 4);
++    expect(await d.rawQuery('PRAGMA foreign_key_check'), isEmpty);
++  });
++
++  testWidgets('legacy preferences migrate once; local edits survive and accounts stay isolated', (_) async {
++    final d = await fresh();
++    var legacyReads = 0;
++    final cache = LocalSettingsCache(openDatabase: () async => d, readLegacy: (key) async {
++      legacyReads++;
++      return key == 'appearance.101' ? '{"frameId":"bronze"}' : null;
++    });
++    expect(await cache.read(101, 'appearance.101'), '{"frameId":"bronze"}');
++    expect(await cache.read(101, 'appearance.101'), '{"frameId":"bronze"}');
++    expect(legacyReads, 1);
++    await cache.write(101, 'appearance.101', '{"frameId":"forest_energy"}');
++    expect(await cache.read(101, 'appearance.101'), '{"frameId":"forest_energy"}');
++    expect(await cache.read(102, 'appearance.102'), isNull);
++    await cache.write(102, 'appearance.102', '{"frameId":"bronze"}');
++    expect(await cache.read(102, 'appearance.102'), '{"frameId":"bronze"}');
++    expect(await cache.read(101, 'appearance.101'), '{"frameId":"forest_energy"}');
++    expect(await d.rawQuery('PRAGMA foreign_key_check'), isEmpty);
++  });
++}
+diff --git a/mobile/integration_test/resource_storage_test.dart b/mobile/integration_test/resource_storage_test.dart
+index 46e847f..8532d0d 100644
+--- a/mobile/integration_test/resource_storage_test.dart
++++ b/mobile/integration_test/resource_storage_test.dart
+@@ -56,4 +56,31 @@ void main() {
+     await cache.save(user, snapshot(3, 910), pending);
+     expect(await cache.needsRefresh(user), isFalse);
+   });
++  testWidgets('pending resources from several dates survive midnight and separate ACKs', (_) async {
++    final generation = await cache.markDirty(user);
++    await cache.save(user, snapshot(0, 1000), generation);
++    final yesterday = await StepRepository.instance.save(DailySteps(userId: user, date: date,
++      count: 8550, updatedAt: now, source: 'health_connect'));
++    final today = await StepRepository.instance.save(DailySteps(userId: user, date: '2026-12-06',
++      count: 150, updatedAt: now.add(const Duration(days: 1)), source: 'health_connect'));
++    expect(await cache.displayBalance(user), 1086);
++    expect(await StepSyncRepository().confirm(yesterday, 8550, now), isTrue);
++    expect(await cache.displayBalance(user), 1086);
++    final first = await cache.markDirty(user);
++    await cache.save(user, ResourceSnapshot(balance: 1085, earnTotal: 1085, spentTotal: 0,
++      stepsPerResource: 100, version: 1, days: {date: const ResourceDay(stepDate: date,
++        stepCount: 8550, exchangeRate: 100, multiplierHundredths: 100, creditedResource: 85)}), first);
++    expect(await cache.displayBalance(user), 1086);
++    expect(await StepSyncRepository().confirm(today, 150, now.add(const Duration(days: 1))), isTrue);
++    final second = await cache.markDirty(user);
++    await cache.save(user, ResourceSnapshot(balance: 1086, earnTotal: 1086, spentTotal: 0,
++      stepsPerResource: 100, version: 2, days: {
++        date: const ResourceDay(stepDate: date, stepCount: 8550, exchangeRate: 100,
++          multiplierHundredths: 100, creditedResource: 85),
++        '2026-12-06': const ResourceDay(stepDate: '2026-12-06', stepCount: 150, exchangeRate: 100,
++          multiplierHundredths: 100, creditedResource: 1),
++      }), second);
++    expect(await cache.displayBalance(user), 1086);
++  });
++
+ }
+diff --git a/mobile/lib/core/database/local_database.dart b/mobile/lib/core/database/local_database.dart
+index 6129477..20876fe 100644
+--- a/mobile/lib/core/database/local_database.dart
++++ b/mobile/lib/core/database/local_database.dart
+@@ -11,7 +11,7 @@ class LocalDatabase {
+   static final instance = LocalDatabase._();
+   static const name = 'ludostep-local.db';
+   static const _keyName = 'ludostep.local.database.key.v1';
+-  static const _version = 2;
++  static const _version = 3;
+   final _storage = FlutterSecureStorage();
+   Future<Database>? _opening;
+ 
+@@ -46,30 +46,10 @@ class LocalDatabase {
+         }
+         await db.execute('PRAGMA foreign_keys = ON');
+       },
+-      onCreate: (db, version) async {
+-        await db.execute('''CREATE TABLE local_daily_steps (
+-          user_id INTEGER NOT NULL,
+-          step_date TEXT NOT NULL,
+-          step_count INTEGER NOT NULL CHECK(step_count >= 0),
+-          synced_step_count INTEGER CHECK(synced_step_count >= 0),
+-          source TEXT NOT NULL,
+-          sync_status TEXT NOT NULL DEFAULT 'PENDING'
+-            CHECK(sync_status IN ('PENDING','SYNCING','SYNCED','FAILED')),
+-          created_at TEXT NOT NULL,
+-          updated_at TEXT NOT NULL,
+-          synced_at TEXT,
+-          PRIMARY KEY(user_id, step_date)
+-        )''');
+-        await db.execute('CREATE INDEX idx_daily_steps_sync_status '
+-            'ON local_daily_steps(user_id, sync_status)');
+-        await _createResourceState(db);
+-      },
++      onCreate: (db, version) => createSchema(db),
+       onUpgrade: (db, oldVersion, newVersion) async {
+-        if (oldVersion == 1 && newVersion == 2) {
+-          await _createResourceState(db);
+-        } else {
+-          throw UnsupportedError('Нет миграции $oldVersion → $newVersion');
+-        }
++        if (oldVersion == 1) await _createResourceState(db);
++        if (oldVersion < 3) await migrateToV3(db);
+       },
+     );
+     try {
+@@ -81,15 +61,87 @@ class LocalDatabase {
+     }
+   }
+ 
+-  Future<void> _createResourceState(Database db) async {
++  static Future<void> createSchema(DatabaseExecutor db) async {
++    await _createProfileTables(db);
++    await db.execute('''CREATE TABLE local_daily_steps (
++      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
++      step_date TEXT NOT NULL,
++      step_count INTEGER NOT NULL CHECK(step_count >= 0),
++      synced_step_count INTEGER CHECK(synced_step_count >= 0),
++      source TEXT NOT NULL,
++      sync_status TEXT NOT NULL DEFAULT 'PENDING'
++        CHECK(sync_status IN ('PENDING','SYNCING','SYNCED','FAILED')),
++      created_at TEXT NOT NULL,
++      updated_at TEXT NOT NULL,
++      synced_at TEXT,
++      PRIMARY KEY(user_id, step_date)
++    )''');
++    await db.execute('CREATE INDEX idx_daily_steps_sync_status '
++        'ON local_daily_steps(user_id, sync_status)');
++    await _createResourceState(db, linked: true);
++  }
++
++  static Future<void> _createResourceState(DatabaseExecutor db, {bool linked = false}) async {
+     await db.execute('''CREATE TABLE local_resource_state (
+-      user_id INTEGER PRIMARY KEY,
++      user_id INTEGER PRIMARY KEY ${linked ? "REFERENCES local_user_profile(user_id) ON DELETE RESTRICT" : ""},
+       snapshot TEXT,
+       generation INTEGER NOT NULL DEFAULT 0,
+       clean_generation INTEGER NOT NULL DEFAULT 0
+     )''');
+   }
+ 
++  static Future<void> ensureUser(DatabaseExecutor db, int userId) async {
++    await db.insert('local_user_profile', {'user_id': userId},
++        conflictAlgorithm: ConflictAlgorithm.ignore);
++  }
++
++  static Future<void> _createProfileTables(DatabaseExecutor db) async {
++    await db.execute('''CREATE TABLE local_user_profile (
++      user_id INTEGER PRIMARY KEY,
++      profile_json TEXT,
++      parameters_json TEXT,
++      avatar BLOB,
++      profile_completed INTEGER NOT NULL DEFAULT 0 CHECK(profile_completed IN (0,1)),
++      updated_at TEXT
++    )''');
++    await db.execute('''CREATE TABLE local_user_settings (
++      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
++      category TEXT NOT NULL,
++      value_json TEXT NOT NULL,
++      PRIMARY KEY(user_id, category)
++    )''');
++  }
++
++  // Called inside sqflite's upgrade transaction. No data or ACK is discarded.
++  static Future<void> migrateToV3(DatabaseExecutor db) async {
++    await _createProfileTables(db);
++    await db.execute('INSERT INTO local_user_profile(user_id) '
++        'SELECT user_id FROM local_daily_steps UNION SELECT user_id FROM local_resource_state');
++    await db.execute('DROP INDEX IF EXISTS idx_daily_steps_sync_status');
++    await db.execute('ALTER TABLE local_daily_steps RENAME TO old_daily_steps_v2');
++    await db.execute('''CREATE TABLE local_daily_steps (
++      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
++      step_date TEXT NOT NULL,
++      step_count INTEGER NOT NULL CHECK(step_count >= 0),
++      synced_step_count INTEGER CHECK(synced_step_count >= 0),
++      source TEXT NOT NULL,
++      sync_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(sync_status IN ('PENDING','SYNCING','SYNCED','FAILED')),
++      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, synced_at TEXT,
++      PRIMARY KEY(user_id, step_date)
++    )''');
++    await db.execute('INSERT INTO local_daily_steps SELECT user_id, step_date, step_count, '
++        'synced_step_count, source, sync_status, created_at, updated_at, synced_at FROM old_daily_steps_v2');
++    await db.execute('DROP TABLE old_daily_steps_v2');
++    await db.execute('CREATE INDEX idx_daily_steps_sync_status ON local_daily_steps(user_id, sync_status)');
++    await db.execute('ALTER TABLE local_resource_state RENAME TO old_resource_state_v2');
++    await _createResourceState(db, linked: true);
++    await db.execute('INSERT INTO local_resource_state SELECT user_id, snapshot, generation, clean_generation FROM old_resource_state_v2');
++    await db.execute('DROP TABLE old_resource_state_v2');
++    if ((await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
++      throw StateError('Нарушена целостность локальной базы');
++    }
++  }
++
+   /// Copy the old development database before removing its plaintext files.
+   /// Re-running after an interruption does not overwrite existing records.
+   Future<void> _importLegacy(Database db, String path) async {
+@@ -99,6 +151,7 @@ class LocalDatabase {
+       final rows = await old.query('local_daily_steps');
+       await db.transaction((txn) async {
+         for (final row in rows) {
++          await ensureUser(txn, row['user_id'] as int);
+           await txn.insert('local_daily_steps', {
+             ...row,
+             'created_at': row['updated_at'],
+diff --git a/mobile/lib/core/database/local_profile_cache.dart b/mobile/lib/core/database/local_profile_cache.dart
+new file mode 100644
+index 0000000..64bbac6
+--- /dev/null
++++ b/mobile/lib/core/database/local_profile_cache.dart
+@@ -0,0 +1,53 @@
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:sqflite_sqlcipher/sqflite.dart';
++
++import 'local_database.dart';
++
++class LocalProfileCache {
++  LocalProfileCache({Future<Database> Function()? openDatabase})
++      : _openDatabase = openDatabase ?? (() => LocalDatabase.instance.database);
++
++  final Future<Database> Function() _openDatabase;
++  static final instance = LocalProfileCache();
++  static const table = 'local_user_profile';
++
++  Future<Map<String, Object?>?> read(int userId) async {
++    final db = await _openDatabase();
++    final rows = await db.query(table, where: 'user_id = ?', whereArgs: [userId]);
++    return rows.isEmpty ? null : rows.single;
++  }
++
++  Future<void> update(int userId, Map<String, Object?> values) async {
++    final db = await _openDatabase();
++    await db.transaction((txn) async {
++      await LocalDatabase.ensureUser(txn, userId);
++      await txn.update(table, {...values, 'updated_at': DateTime.now().toUtc().toIso8601String()},
++          where: 'user_id = ?', whereArgs: [userId]);
++    });
++  }
++
++  Future<void> saveProfile(int id, Map<String, dynamic> profile) =>
++      update(id, {'profile_json': jsonEncode(profile)});
++
++  static bool isComplete(Map<String, dynamic> parameters) =>
++      parameters['heightCm'] != null && parameters['weightKg'] != null &&
++      parameters['birthDate'] != null && parameters['gender'] is String &&
++      (parameters['gender'] as String).trim().isNotEmpty;
++
++  Future<void> saveParameters(int id, Map<String, dynamic> parameters) => update(id, {
++    'parameters_json': jsonEncode(parameters),
++    'profile_completed': isComplete(parameters) ? 1 : 0,
++  });
++
++  Future<void> saveCompleteProfile(int id, Map<String, dynamic> profile,
++      Map<String, dynamic> parameters, {bool clearAvatar = false}) => update(id, {
++    'profile_json': jsonEncode(profile),
++    'parameters_json': jsonEncode(parameters),
++    'profile_completed': isComplete(parameters) ? 1 : 0,
++    if (clearAvatar) 'avatar': null,
++  });
++
++  Future<void> saveAvatar(int id, Uint8List? bytes) => update(id, {'avatar': bytes});
++}
+diff --git a/mobile/lib/core/database/local_settings_cache.dart b/mobile/lib/core/database/local_settings_cache.dart
+new file mode 100644
+index 0000000..c3b8174
+--- /dev/null
++++ b/mobile/lib/core/database/local_settings_cache.dart
+@@ -0,0 +1,43 @@
++import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import 'package:sqflite_sqlcipher/sqflite.dart';
++import 'local_database.dart';
++
++/// Lazy migration of existing per-account preferences; SQLCipher is authoritative.
++class LocalSettingsCache {
++  LocalSettingsCache({Future<Database> Function()? openDatabase,
++    Future<String?> Function(String)? readLegacy})
++    : _openDatabase = openDatabase ?? (() => LocalDatabase.instance.database),
++      _readLegacy = readLegacy ?? ((key) => _storage.read(key: key));
++
++  static final instance = LocalSettingsCache();
++  static const _storage = FlutterSecureStorage();
++  final Future<Database> Function() _openDatabase;
++  final Future<String?> Function(String) _readLegacy;
++  static const _table = 'local_user_settings';
++
++  Future<String?> read(int userId, String legacyKey) async {
++    final db = await _openDatabase();
++    final args = [userId, legacyKey];
++    const where = 'user_id = ? AND category = ?';
++    final rows = await db.query(_table, where: where, whereArgs: args);
++    if (rows.isNotEmpty) return rows.single['value_json'] as String;
++    final legacy = await _readLegacy(legacyKey);
++    if (legacy == null) return null;
++    return db.transaction((txn) async {
++      await LocalDatabase.ensureUser(txn, userId);
++      await txn.insert(_table, {'user_id': userId, 'category': legacyKey, 'value_json': legacy},
++          conflictAlgorithm: ConflictAlgorithm.ignore);
++      final saved = await txn.query(_table, where: where, whereArgs: args);
++      return saved.single['value_json'] as String;
++    });
++  }
++
++  Future<void> write(int userId, String legacyKey, String value) async {
++    final db = await _openDatabase();
++    await db.transaction((txn) async {
++      await LocalDatabase.ensureUser(txn, userId);
++      await txn.insert(_table, {'user_id': userId, 'category': legacyKey, 'value_json': value},
++          conflictAlgorithm: ConflictAlgorithm.replace);
++    });
++  }
++}
+diff --git a/mobile/lib/core/navigation/app_startup_gate.dart b/mobile/lib/core/navigation/app_startup_gate.dart
+index c94955e..8242fcf 100644
+--- a/mobile/lib/core/navigation/app_startup_gate.dart
++++ b/mobile/lib/core/navigation/app_startup_gate.dart
+@@ -6,7 +6,8 @@ import '../../features/profile/screens/profile_setup_screen.dart';
+ import '../network/api_client.dart';
+ 
+ /// Решает, какой экран показать после холодного запуска приложения.
+-/// Если серверная сессия действительна — открывает домашний экран.
++/// Если серверная сессия действительна или есть полный локальный профиль —
++/// открывает домашний экран (без серверных прав в офлайн-режиме).
+ /// Если профиль ещё не заполнен — возвращает пользователя к его настройке.
+ class AppStartupGate extends StatefulWidget {
+   const AppStartupGate({super.key});
+diff --git a/mobile/lib/core/network/api_client.dart b/mobile/lib/core/network/api_client.dart
+index 94d3397..5287a81 100644
+--- a/mobile/lib/core/network/api_client.dart
++++ b/mobile/lib/core/network/api_client.dart
+@@ -4,20 +4,39 @@ import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import 'package:connectivity_plus/connectivity_plus.dart';
++import '../database/local_profile_cache.dart';
+ 
+ /// Клиент для работы с REST API Ludo-Step.
+ ///
+ /// Хранит cookie серверной сессии в оперативной памяти и безопасном
+ /// хранилище устройства, чтобы авторизация переживала перезапуск приложения.
+ class ApiClient {
+-  ApiClient._();
++  ApiClient._({
++    String baseUrl = const String.fromEnvironment('LUDOSTEP_API_URL', defaultValue: 'http://10.0.2.2:8080'),
++    String storagePrefix = 'ludostep.session',
++    Future<List<ConnectivityResult>> Function()? checkConnectivity,
++    LocalProfileCache? profileCache,
++  }) : _baseUrl = baseUrl,
++       _sessionCookieKey = '$storagePrefix.jsessionid',
++       _userIdKey = '$storagePrefix.user_id',
++       _checkConnectivity = checkConnectivity ?? Connectivity().checkConnectivity,
++       _profileCache = profileCache ?? LocalProfileCache.instance;
++
++  /// An isolated client for device integration tests. Never use production keys.
++  ApiClient.forTesting({required String baseUrl, required String storagePrefix,
++    required Future<List<ConnectivityResult>> Function() checkConnectivity,
++    required LocalProfileCache profileCache})
++    : this._(baseUrl: baseUrl, storagePrefix: storagePrefix,
++        checkConnectivity: checkConnectivity, profileCache: profileCache);
++
++  void closeForTesting() => _httpClient.close(force: true);
++
+ 
+   static final ApiClient instance = ApiClient._();
+ 
+-  static const String _baseUrl = String.fromEnvironment(
+-    'LUDOSTEP_API_URL',
+-    defaultValue: 'http://10.0.2.2:8080',
+-  );
++  final String _baseUrl;
++  final Future<List<ConnectivityResult>> Function() _checkConnectivity;
+ 
+   static const Duration _requestTimeout = Duration(seconds: 15);
+ 
+@@ -27,13 +46,85 @@ class ApiClient {
+   final Map<String, String> _cookies = <String, String>{};
+ 
+   static final FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+-  static const String _sessionCookieKey = 'ludostep.session.jsessionid';
+-  static const String _userIdKey = 'ludostep.session.user_id';
++  final String _sessionCookieKey;
++  final String _userIdKey;
+ 
+   String? _csrfToken;
+   String _csrfHeaderName = 'X-CSRF-TOKEN';
+ 
+   LudoUser? currentUser;
++  SessionConnection connection = SessionConnection.online;
++  void networkLost() {
++    if (connection != SessionConnection.expired) connection = SessionConnection.offline;
++  }
++
++  void _requireOnline(int userId) {
++    if (currentUser?.id != userId || connection != SessionConnection.online) {
++      throw const ApiException('Для этого действия необходимо подключение к серверу.');
++    }
++  }
++
++  Future<bool> verifyOnline(int userId) async {
++    if (currentUser?.id != userId || connection == SessionConnection.expired) return false;
++    try {
++      final results = await _checkConnectivity().timeout(const Duration(seconds: 2));
++      if (results.every((result) => result == ConnectivityResult.none)) {
++        networkLost();
++        return false;
++      }
++      return await recoverConnection(userId);
++    } catch (_) {
++      return false;
++    }
++  }
++
++  final LocalProfileCache _profileCache;
++  int _sessionEpoch = 0;
++  bool _persistSessionCookie = false;
++  bool _reauthenticating = false;
++  Future<void> _sessionWrites = Future<void>.value();
++
++  // Serialize secure-storage writes: a slow response cannot restore credentials
++  // after a subsequent logout or replace a new account's cookie.
++  Future<void> _writeSessionStorage(Future<void> Function() action) {
++    final next = _sessionWrites.then((_) => action());
++    _sessionWrites = next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
++    return next;
++  }
++
++  void _checkEpoch(int epoch) {
++    if (epoch != _sessionEpoch) throw const ApiException('Сессия изменена.');
++  }
++
++  Future<RestoredSession?>? _restoring;
++
++  Future<RestoredSession?> _cachedSession(int id, SessionConnection state, int epoch) async {
++    if (epoch != _sessionEpoch) return null;
++    final row = await _profileCache.read(id);
++    if (row?['profile_json'] is! String || row?['profile_completed'] != 1) return null;
++    final user = LudoUser.fromJson(jsonDecode(row!['profile_json'] as String) as Map<String, dynamic>);
++    if (user.id <= 0) return null;
++    if (user.id != id || await _secureStorage.read(key: _userIdKey) != '$id' || epoch != _sessionEpoch) return null;
++    currentUser = user;
++    connection = state;
++    _currentAvatarBytes = row['avatar'] as Uint8List?;
++    _currentAvatarUserId = id;
++    _currentAvatarLoaded = false;
++    return RestoredSession(user: user, profileCompleted: true);
++  }
++
++  Map<String, dynamic> _userJson(LudoUser user) => {
++    'id': user.id, 'displayName': user.displayName, 'email': user.email, 'avatarUrl': user.avatarUrl,
++  };
++
++  Future<void> _cacheUser(LudoUser user) => _profileCache.saveProfile(user.id, _userJson(user));
++
++  Future<bool> recoverConnection(int userId) async {
++    if (currentUser?.id != userId) return false;
++    final session = await restoreSession();
++    return session?.user.id == userId && connection == SessionConnection.online;
++  }
++
+ 
+   Uint8List? _currentAvatarBytes;
+   int? _currentAvatarUserId;
+@@ -82,6 +173,11 @@ class ApiClient {
+     required String identifier,
+     required String password,
+   }) async {
++    await clearSession();
++    final epoch = _sessionEpoch;
++    _currentAvatarBytes = null;
++    _currentAvatarUserId = null;
++    _currentAvatarLoaded = false;
+     await _ensureCsrfToken();
+ 
+     final userJson = await _request(
+@@ -97,9 +193,13 @@ class ApiClient {
+     // При входе backend меняет идентификатор сессии и сбрасывает CSRF-токен.
+     _csrfToken = null;
+ 
++    if (epoch != _sessionEpoch) throw const ApiException('Сессия изменена.');
+     final user = LudoUser.fromJson(userJson);
+     currentUser = user;
+-    await _saveAuthenticatedSession(user);
++    await _saveAuthenticatedSession(user, epoch);
++    await _cacheUser(user);
++    _checkEpoch(epoch);
++    connection = SessionConnection.online;
+     return user;
+   }
+ 
+@@ -107,80 +207,185 @@ class ApiClient {
+   ///
+   /// Сначала загружает JSESSIONID и ID пользователя из защищённого
+   /// хранилища, затем проверяет сессию на backend через защищённые GET.
+-  /// При истёкшей/недействительной сессии локальные данные очищаются.
+-  /// Сетевые ошибки не удаляют сохранённую сессию: приложение сможет
+-  /// предложить повторить проверку, когда сервер станет доступен.
+-  Future<RestoredSession?> restoreSession() async {
+-    final savedCookie = await _secureStorage.read(key: _sessionCookieKey);
+-    final savedUserId = await _secureStorage.read(key: _userIdKey);
+-    final userId = int.tryParse(savedUserId ?? '');
++  /// При недоступности сервера разрешён только доступ к сохранённому профилю.
++  /// Истёкшая сессия сохраняет локальный аккаунт, но не права на серверные операции.
++  Future<RestoredSession?> restoreSession({bool allowOffline = true}) {
++    if (_reauthenticating) return Future<RestoredSession?>.value(null);
++    if (!allowOffline) return _restoreSession(allowOffline: false);
++    final running = _restoring;
++    if (running != null) return running;
++    final epoch = _sessionEpoch;
++    return _restoring = _restoreSession(allowOffline: true).whenComplete(() {
++      if (epoch == _sessionEpoch) _restoring = null;
++    });
++  }
+ 
+-    if (savedCookie == null || savedCookie.isEmpty || userId == null) {
+-      await clearSession();
+-      return null;
++  Future<RestoredSession?> _restoreSession({required bool allowOffline}) async {
++    final epoch = _sessionEpoch;
++    final savedCookie = await _secureStorage.read(key: _sessionCookieKey);
++    final userId = int.tryParse(await _secureStorage.read(key: _userIdKey) ?? '');
++    if (epoch != _sessionEpoch) return null;
++    if (userId == null || userId <= 0) return null;
++    if (savedCookie == null || savedCookie.isEmpty) {
++      return allowOffline ? _cachedSession(userId, SessionConnection.expired, epoch) : null;
+     }
+-
+-    _cookies
+-      ..clear()
+-      ..['JSESSIONID'] = savedCookie;
++    if (allowOffline) {
++      List<ConnectivityResult>? results;
++      try { results = await _checkConnectivity().timeout(const Duration(seconds: 2)); }
++      catch (_) { /* A plugin failure is not proof of no network. */ }
++      if (epoch != _sessionEpoch) return null;
++      if (results != null && results.every((r) => r == ConnectivityResult.none)) {
++        final cached = await _cachedSession(userId, SessionConnection.offline, epoch);
++        if (cached != null) return cached;
++        throw const ApiException('Для первого запуска после обновления требуется подключение.', isNetworkFailure: true);
++      }
++    }
++    _cookies..clear()..['JSESSIONID'] = savedCookie;
++    _persistSessionCookie = true;
+     _csrfToken = null;
+-    currentUser = null;
+-
+     try {
+-      final userJson = await _request(
+-        method: 'GET',
+-        path: '/api/users/$userId',
+-      );
+-      final user = LudoUser.fromJson(userJson);
+-
+-      if (user.id != userId) {
++      final user = LudoUser.fromJson(await _request(method: 'GET', path: '/api/users/$userId'));
++      if (epoch != _sessionEpoch) return null;
++      if (user.id != userId) { await clearSession(); return null; }
++      final parameters = await _request(method: 'GET', path: '/api/users/$userId/parameters');
++      if (epoch != _sessionEpoch) return null;
++      final previous = await _profileCache.read(userId);
++      final oldProfile = previous?['profile_json'];
++      final oldAvatarUrl = oldProfile is String
++          ? LudoUser.fromJson(jsonDecode(oldProfile) as Map<String, dynamic>).avatarUrl : null;
++      _checkEpoch(epoch);
++      await _profileCache.saveCompleteProfile(userId, _userJson(user), parameters,
++          clearAvatar: user.avatarUrl == null || user.avatarUrl != oldAvatarUrl);
++      _checkEpoch(epoch);
++      if (user.avatarUrl == null || user.avatarUrl != oldAvatarUrl) {
++        _currentAvatarBytes = null;
++        _currentAvatarUserId = null;
++        _currentAvatarLoaded = false;
++      }
++      if (epoch != _sessionEpoch) return null;
++      currentUser = user;
++      connection = SessionConnection.online;
++      final complete = LocalProfileCache.isComplete(parameters);
++      // Cache the actual photograph as well as its server URL. Do not block
++      // opening the step counter on image download.
++      if (user.avatarUrl != null) {
++        unawaited(_warmAvatar(userId));
++      }
++      return RestoredSession(user: user, profileCompleted: complete);
++    } on ApiException catch (error) {
++      if (epoch != _sessionEpoch) return null;
++      if (error.statusCode == 404) { await clearSession(); return null; }
++      if (error.statusCode == 401 || error.statusCode == 403) {
++        await _expireSession(epoch);
++        final cached = allowOffline ? await _cachedSession(userId, SessionConnection.expired, epoch) : null;
++        if (cached != null) return cached;
++        if (epoch != _sessionEpoch) return null;
+         await clearSession();
+         return null;
+       }
++      if (allowOffline && (error.isNetworkFailure || (error.statusCode ?? 0) >= 500)) {
++        final cached = await _cachedSession(userId, SessionConnection.unavailable, epoch);
++        if (cached != null) return cached;
++      }
++      rethrow;
++    }
++  }
+ 
+-      final parametersJson = await _request(
+-        method: 'GET',
+-        path: '/api/users/$userId/parameters',
+-      );
++  Future<void> _warmAvatar(int userId) async {
++    try { await getAvatarBytes(userId: userId); } catch (_) { /* Keep the last cached photo. */ }
++  }
+ 
+-      final profileCompleted =
+-          parametersJson['heightCm'] != null &&
+-          parametersJson['weightKg'] != null &&
+-          parametersJson['birthDate'] != null &&
+-          parametersJson['gender'] is String &&
+-          (parametersJson['gender'] as String).isNotEmpty;
++  Future<void> _expireSession(int epoch) async {
++    if (epoch != _sessionEpoch) return;
++    _persistSessionCookie = false;
++    _cookies.clear();
++    _csrfToken = null;
++    connection = SessionConnection.expired;
++    await _writeSessionStorage(() async {
++      if (epoch == _sessionEpoch) await _secureStorage.delete(key: _sessionCookieKey);
++    });
++  }
+ 
+-      currentUser = user;
+-      return RestoredSession(
+-        user: user,
+-        profileCompleted: profileCompleted,
+-      );
+-    } on ApiException catch (error) {
+-      if (error.statusCode == 401 ||
+-          error.statusCode == 403 ||
+-          error.statusCode == 404) {
+-        await clearSession();
+-        return null;
++  /// Re-authorize only the current local account. A failed password or a
++  /// network outage must not remove the offline profile or stop step tracking.
++  Future<void> reauthenticate({required int userId, required String password}) async {
++    final local = currentUser;
++    if (local == null || local.id != userId || connection != SessionConnection.expired || _reauthenticating) {
++      throw const ApiException('Повторный вход сейчас недоступен.');
++    }
++    _reauthenticating = true;
++    final epoch = ++_sessionEpoch;
++    _restoring = null;
++    try {
++      await _expireSession(epoch);
++      await _refreshCsrfToken();
++      _checkEpoch(epoch);
++      final user = LudoUser.fromJson(await _request(method: 'POST', path: '/api/users/login',
++        withCsrf: true, body: {'email': local.email, 'password': password}));
++      _checkEpoch(epoch);
++      if (user.id != userId) throw const ApiException('Войдите в тот же аккаунт.');
++      _csrfToken = null;
++      final parameters = await _request(method: 'GET', path: '/api/users/$userId/parameters');
++      _checkEpoch(epoch);
++      if (!LocalProfileCache.isComplete(parameters)) {
++        throw const ApiException('Профиль на сервере не заполнен. Выполните обычный вход.');
+       }
++      await _profileCache.saveCompleteProfile(userId, _userJson(user), parameters,
++        clearAvatar: user.avatarUrl == null || user.avatarUrl != local.avatarUrl);
++      _checkEpoch(epoch);
++      await _saveAuthenticatedSession(user, epoch);
++      _checkEpoch(epoch);
++      currentUser = user;
++      connection = SessionConnection.online;
++      _currentAvatarLoaded = false;
++      _currentAvatarBytes = null;
++      _currentAvatarUserId = null;
++      if (user.avatarUrl != null) unawaited(_warmAvatar(userId));
++    } catch (_) {
++      // Do not touch the ownership marker or the encrypted per-account data.
++      if (epoch == _sessionEpoch) await _expireSession(epoch);
+       rethrow;
++    } finally {
++      if (epoch == _sessionEpoch) _reauthenticating = false;
+     }
+   }
+ 
+   /// Удаляет локальные данные авторизации.
+   Future<void> clearSession() async {
++    final epoch = ++_sessionEpoch;
++    _restoring = null;
++    _reauthenticating = false;
++    _persistSessionCookie = false;
++    connection = SessionConnection.expired;
+     currentUser = null;
+     _currentAvatarBytes = null;
+     _currentAvatarUserId = null;
+     _currentAvatarLoaded = false;
+     _cookies.clear();
+     _csrfToken = null;
+-    await _secureStorage.delete(key: _sessionCookieKey);
+-    await _secureStorage.delete(key: _userIdKey);
++    await _writeSessionStorage(() async {
++      if (epoch != _sessionEpoch) return;
++      await _secureStorage.delete(key: _userIdKey);
++      await _secureStorage.delete(key: _sessionCookieKey);
++    });
+   }
+ 
+   /// Завершает серверную сессию и очищает защищённое хранилище.
+   Future<void> logout() async {
++    // Revoke local access and stop background ownership even if logout HTTP fails.
++    final canContact = connection == SessionConnection.online;
++    final epoch = ++_sessionEpoch;
++    _restoring = null;
++    _reauthenticating = false;
++    _persistSessionCookie = false;
++    currentUser = null;
++    connection = SessionConnection.expired;
+     try {
++      await _writeSessionStorage(() async {
++        if (epoch == _sessionEpoch) await _secureStorage.delete(key: _userIdKey);
++      });
++      _checkEpoch(epoch);
++      if (!canContact) throw const ApiException('Серверная сессия не подтверждена.');
+       await _ensureCsrfToken();
+       await _request(
+         method: 'POST',
+@@ -188,18 +393,36 @@ class ApiClient {
+         withCsrf: true,
+       );
+     } finally {
+-      await clearSession();
++      if (epoch == _sessionEpoch) await clearSession();
+     }
+   }
+ 
+   /// Загружает физические параметры профиля пользователя.
+   Future<UserParameters> getParameters({required int userId}) async {
+-    final response = await _request(
+-      method: 'GET',
+-      path: '/api/users/$userId/parameters',
+-    );
+-
+-    return UserParameters.fromJson(response);
++    if (currentUser?.id != userId) throw const ApiException('Нет пользователя.');
++    final epoch = _sessionEpoch;
++    if (connection == SessionConnection.online) {
++      try {
++        final response = await _request(method: 'GET', path: '/api/users/$userId/parameters');
++        _checkEpoch(epoch);
++        await _profileCache.saveParameters(userId, response);
++        _checkEpoch(epoch);
++        return UserParameters.fromJson(response);
++      } on ApiException catch (error) {
++        _checkEpoch(epoch);
++        if (error.statusCode == 401) {
++          await _expireSession(epoch);
++        } else if (!error.isNetworkFailure && (error.statusCode ?? 0) < 500) {
++          rethrow;
++        }
++      }
++    }
++    final row = await _profileCache.read(userId);
++    _checkEpoch(epoch);
++    if (currentUser?.id != userId) throw const ApiException('Сессия изменена.');
++    final cached = row?['parameters_json'];
++    if (cached is String) return UserParameters.fromJson(jsonDecode(cached) as Map<String, dynamic>);
++    throw const ApiException('Данные профиля ещё не сохранены.');
+   }
+ 
+   /// Сохраняет физические параметры профиля текущего пользователя.
+@@ -210,7 +433,10 @@ class ApiClient {
+     required DateTime birthDate,
+     required String gender,
+   }) async {
++    _requireOnline(userId);
++    final epoch = _sessionEpoch;
+     await _ensureCsrfToken();
++    _checkEpoch(epoch);
+ 
+     final normalizedGender = switch (gender) {
+       'male' => 'Мужской',
+@@ -231,6 +457,11 @@ class ApiClient {
+         'gender': normalizedGender,
+       },
+     );
++    _checkEpoch(epoch);
++    await _profileCache.saveParameters(userId, {
++      'heightCm': heightCm, 'weightKg': weightKg,
++      'birthDate': _formatDate(birthDate), 'gender': normalizedGender,
++    });
+   }
+ 
+   /// Обновляет отображаемое имя, логин и email пользователя.
+@@ -242,7 +473,10 @@ class ApiClient {
+     required String displayName,
+     required String email,
+   }) async {
++    _requireOnline(userId);
++    final epoch = _sessionEpoch;
+     await _ensureCsrfToken();
++    _checkEpoch(epoch);
+ 
+     final response = await _request(
+       method: 'PUT',
+@@ -254,8 +488,11 @@ class ApiClient {
+       },
+     );
+ 
++    _checkEpoch(epoch);
+     final updatedUser = LudoUser.fromJson(response);
++    if (updatedUser.id != userId) throw const ApiException('Сервер вернул другой аккаунт.');
+     currentUser = updatedUser;
++    await _cacheUser(updatedUser);
+     return updatedUser;
+   }
+ 
+@@ -267,7 +504,10 @@ class ApiClient {
+     required String currentPassword,
+     required String newPassword,
+   }) async {
++    _requireOnline(userId);
++    final epoch = _sessionEpoch;
+     await _ensureCsrfToken();
++    _checkEpoch(epoch);
+ 
+     await _request(
+       method: 'PUT',
+@@ -290,6 +530,8 @@ class ApiClient {
+     required String fileName,
+     required String mimeType,
+   }) async {
++    _requireOnline(userId);
++    final epoch = _sessionEpoch;
+     const allowedMimeTypes = <String>{
+       'image/jpeg',
+       'image/png',
+@@ -303,6 +545,7 @@ class ApiClient {
+     }
+ 
+     await _ensureCsrfToken();
++    _checkEpoch(epoch);
+ 
+     final normalizedBaseUrl = _baseUrl.endsWith('/')
+         ? _baseUrl.substring(0, _baseUrl.length - 1)
+@@ -322,6 +565,8 @@ class ApiClient {
+           .postUrl(uri)
+           .timeout(_requestTimeout);
+ 
++      if (epoch != _sessionEpoch) { request.done.then<void>((_) {}, onError: (Object _, StackTrace __) {}); request.abort(); throw const ApiException('Сессия изменена.'); }
++      request.followRedirects = false;
+       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+       request.headers.set(
+         HttpHeaders.contentTypeHeader,
+@@ -346,13 +591,15 @@ class ApiClient {
+       request.add(suffix);
+ 
+       final response = await request.close().timeout(_requestTimeout);
+-      await _storeCookies(response.headers);
++      if (epoch != _sessionEpoch) { await response.drain<void>(); throw const ApiException('Сессия изменена.'); }
++      await _storeCookies(response.headers, epoch);
+       final responseBody = await utf8.decoder
+           .bind(response)
+           .join()
+           .timeout(_requestTimeout);
+ 
+       if (response.statusCode < 200 || response.statusCode >= 300) {
++        if (response.statusCode >= 500) _markUnavailable(epoch);
+         throw ApiException(
+           _extractErrorMessage(responseBody, response.statusCode),
+           statusCode: response.statusCode,
+@@ -368,12 +615,15 @@ class ApiClient {
+         }
+       }
+ 
++      if (epoch != _sessionEpoch || currentUser?.id != userId) return;
+       _currentAvatarBytes = Uint8List.fromList(imageBytes);
+       _currentAvatarUserId = userId;
+       _currentAvatarLoaded = true;
+       final user = currentUser;
+       if (user != null && user.id == userId) {
+         currentUser = user.copyWith(avatarUrl: avatarUrl ?? user.avatarUrl);
++        await _cacheUser(currentUser!);
++        await _profileCache.saveAvatar(userId, _currentAvatarBytes);
+       }
+     } on ApiException {
+       rethrow;
+@@ -391,7 +641,10 @@ class ApiClient {
+   /// Удаляет аватар на backend и очищает локальный кэш изображения.
+   /// Контракт backend: DELETE /api/users/{id}/avatar.
+   Future<void> resetAvatar({required int userId}) async {
++    _requireOnline(userId);
++    final epoch = _sessionEpoch;
+     await _ensureCsrfToken();
++    _checkEpoch(epoch);
+ 
+     await _request(
+       method: 'DELETE',
+@@ -399,6 +652,7 @@ class ApiClient {
+       withCsrf: true,
+     );
+ 
++    _checkEpoch(epoch);
+     _currentAvatarBytes = null;
+     _currentAvatarUserId = userId;
+     _currentAvatarLoaded = true;
+@@ -406,12 +660,21 @@ class ApiClient {
+     final user = currentUser;
+     if (user != null && user.id == userId) {
+       currentUser = user.copyWith(clearAvatarUrl: true);
++      await _cacheUser(currentUser!);
++      await _profileCache.saveAvatar(userId, null);
+     }
+   }
+ 
+   /// Получает ранее загруженный аватар из защищённого endpoint.
+   /// Ответ 404 означает, что пользователь ещё не устанавливал фотографию.
+   Future<Uint8List?> getAvatarBytes({required int userId}) async {
++    if (currentUser?.id != userId) return null;
++    final epoch = _sessionEpoch;
++    Future<Uint8List?> cachedAvatar() async {
++      final row = await _profileCache.read(userId);
++      return epoch == _sessionEpoch && currentUser?.id == userId ? row?['avatar'] as Uint8List? : null;
++    }
++    if (connection != SessionConnection.online) return cachedAvatar();
+     if (_currentAvatarUserId == userId && _currentAvatarLoaded) {
+       return _currentAvatarBytes;
+     }
+@@ -425,6 +688,8 @@ class ApiClient {
+       final request = await _httpClient
+           .getUrl(uri)
+           .timeout(_requestTimeout);
++      if (epoch != _sessionEpoch) { request.done.then<void>((_) {}, onError: (Object _, StackTrace __) {}); request.abort(); return null; }
++      request.followRedirects = false;
+       request.headers.set(HttpHeaders.acceptHeader, 'image/*');
+ 
+       if (_cookies.isNotEmpty) {
+@@ -435,7 +700,12 @@ class ApiClient {
+       }
+ 
+       final response = await request.close().timeout(_requestTimeout);
+-      await _storeCookies(response.headers);
++      if (epoch != _sessionEpoch || currentUser?.id != userId) { await response.drain<void>(); return null; }
++      await _storeCookies(response.headers, epoch);
++      if (epoch != _sessionEpoch || currentUser?.id != userId) {
++        await response.drain<void>();
++        return null;
++      }
+ 
+       if (response.statusCode == HttpStatus.notFound ||
+           response.statusCode == HttpStatus.noContent) {
+@@ -443,6 +713,7 @@ class ApiClient {
+         _currentAvatarUserId = userId;
+         _currentAvatarLoaded = true;
+         await response.drain<void>();
++        if (epoch == _sessionEpoch && currentUser?.id == userId) await _profileCache.saveAvatar(userId, null);
+         return null;
+       }
+ 
+@@ -455,22 +726,30 @@ class ApiClient {
+       }
+ 
+       final builder = BytesBuilder(copy: false);
+-      await for (final chunk in response) {
++      await for (final chunk in response.timeout(_requestTimeout)) {
+         builder.add(chunk);
++        if (builder.length > 5 * 1024 * 1024) throw const ApiException('Фотография слишком большая.');
+       }
++      if (epoch != _sessionEpoch || currentUser?.id != userId) return null;
+       final bytes = builder.takeBytes();
+       _currentAvatarBytes = bytes.isEmpty ? null : bytes;
+       _currentAvatarUserId = userId;
+       _currentAvatarLoaded = true;
++      if (currentUser?.id == userId) await _profileCache.saveAvatar(userId, _currentAvatarBytes);
+       return _currentAvatarBytes;
+-    } on ApiException {
+-      rethrow;
++    } on ApiException catch (error) {
++      if (error.statusCode == 401) await _expireSession(epoch);
++      if (!error.isNetworkFailure && (error.statusCode ?? 0) < 500 && error.statusCode != 401 && error.statusCode != 403) rethrow;
++      return cachedAvatar();
+     } on SocketException {
+-      throw const ApiException('Не удалось загрузить фотографию профиля.');
++      _markUnavailable(epoch);
++      return cachedAvatar();
+     } on TimeoutException {
+-      throw const ApiException('Сервер слишком долго загружает фотографию.');
++      _markUnavailable(epoch);
++      return cachedAvatar();
+     } on HttpException {
+-      throw const ApiException('Ошибка при получении фотографии профиля.');
++      _markUnavailable(epoch);
++      return cachedAvatar();
+     }
+   }
+ 
+@@ -483,6 +762,9 @@ class ApiClient {
+     required DateTime stepDate,
+     required int stepCount,
+   }) async {
++    final userId = currentUser?.id;
++    if (userId == null) throw const ApiException('Нет пользователя.');
++    _requireOnline(userId);
+     if (stepCount < 0 || stepCount > 250000) {
+       throw const ApiException(
+         'Количество шагов должно быть в диапазоне от 0 до 250 000.',
+@@ -531,11 +813,13 @@ class ApiClient {
+   }
+ 
+   Future<void> _refreshCsrfToken() async {
++    final epoch = _sessionEpoch;
+     final csrfJson = await _request(
+       method: 'GET',
+       path: '/api/users/csrf',
+     );
+ 
++    _checkEpoch(epoch);
+     final token = csrfJson['token'];
+     if (token is! String || token.isEmpty) {
+       throw const ApiException(
+@@ -557,6 +841,7 @@ class ApiClient {
+     Map<String, dynamic>? body,
+     bool withCsrf = false,
+   }) async {
++    final epoch = _sessionEpoch;
+     try {
+       final normalizedBaseUrl = _baseUrl.endsWith('/')
+           ? _baseUrl.substring(0, _baseUrl.length - 1)
+@@ -567,6 +852,11 @@ class ApiClient {
+           .openUrl(method, uri)
+           .timeout(_requestTimeout);
+ 
++      if (epoch != _sessionEpoch) {
++        request.done.then<void>((_) {}, onError: (Object _, StackTrace __) {});
++        request.abort();
++        throw const ApiException('Сессия изменена.');
++      }
+       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+ 
+       if (body != null) {
+@@ -597,15 +887,22 @@ class ApiClient {
+         request.add(utf8.encode(jsonEncode(body)));
+       }
+ 
++      request.followRedirects = false;
+       final response = await request.close().timeout(_requestTimeout);
+-      await _storeCookies(response.headers);
++      if (epoch != _sessionEpoch) { await response.drain<void>(); throw const ApiException('Сессия изменена.'); }
++      await _storeCookies(response.headers, epoch);
+ 
+       final responseBody = await utf8.decoder
+           .bind(response)
+           .join()
+           .timeout(_requestTimeout);
+ 
++      _checkEpoch(epoch);
+       if (response.statusCode < 200 || response.statusCode >= 300) {
++        if (response.statusCode == 401 && currentUser != null && _persistSessionCookie) {
++          await _expireSession(epoch);
++        }
++        if (response.statusCode >= 500) _markUnavailable(epoch);
+         throw ApiException(
+           _extractErrorMessage(responseBody, response.statusCode),
+           statusCode: response.statusCode,
+@@ -625,17 +922,23 @@ class ApiClient {
+     } on ApiException {
+       rethrow;
+     } on SocketException {
++      _markUnavailable(epoch);
+       throw const ApiException(
+         'Не удалось подключиться к серверу. Проверьте, что backend запущен '
+         'и адрес сервера указан правильно.',
++        isNetworkFailure: true,
+       );
+     } on TimeoutException {
++      _markUnavailable(epoch);
+       throw const ApiException(
+         'Сервер слишком долго не отвечает. Попробуйте ещё раз.',
++        isNetworkFailure: true,
+       );
+     } on HttpException {
++      _markUnavailable(epoch);
+       throw const ApiException(
+         'Ошибка сетевого соединения с сервером.',
++        isNetworkFailure: true,
+       );
+     } on FormatException {
+       throw const ApiException(
+@@ -644,13 +947,21 @@ class ApiClient {
+     }
+   }
+ 
+-  Future<void> _storeCookies(HttpHeaders headers) async {
++  void _markUnavailable(int epoch) {
++    if (epoch == _sessionEpoch && currentUser != null && connection == SessionConnection.online) {
++      connection = SessionConnection.unavailable;
++    }
++  }
++
++  Future<void> _storeCookies(HttpHeaders headers, int epoch) async {
++    if (epoch != _sessionEpoch) return;
+     final setCookieHeaders = headers[HttpHeaders.setCookieHeader];
+     if (setCookieHeaders == null) {
+       return;
+     }
+ 
+     for (final header in setCookieHeaders) {
++      if (epoch != _sessionEpoch) return;
+       final cookiePair = header.split(';').first.trim();
+       final separatorIndex = cookiePair.indexOf('=');
+ 
+@@ -670,22 +981,25 @@ class ApiClient {
+ 
+       if (deletesCookie) {
+         _cookies.remove(name);
+-        if (name == 'JSESSIONID') {
+-          await _secureStorage.delete(key: _sessionCookieKey);
++        if (name == 'JSESSIONID' && _persistSessionCookie) {
++          await _writeSessionStorage(() async {
++            if (epoch == _sessionEpoch && _persistSessionCookie) await _secureStorage.delete(key: _sessionCookieKey);
++          });
+         }
+       } else {
+         _cookies[name] = value;
+-        if (name == 'JSESSIONID') {
+-          await _secureStorage.write(
+-            key: _sessionCookieKey,
+-            value: value,
+-          );
++        if (name == 'JSESSIONID' && _persistSessionCookie) {
++          await _writeSessionStorage(() async {
++            if (epoch == _sessionEpoch && _persistSessionCookie) {
++              await _secureStorage.write(key: _sessionCookieKey, value: value);
++            }
++          });
+         }
+       }
+     }
+   }
+ 
+-  Future<void> _saveAuthenticatedSession(LudoUser user) async {
++  Future<void> _saveAuthenticatedSession(LudoUser user, int epoch) async {
+     final sessionId = _cookies['JSESSIONID'];
+     if (sessionId == null || sessionId.isEmpty) {
+       throw const ApiException(
+@@ -693,14 +1007,14 @@ class ApiClient {
+       );
+     }
+ 
+-    await _secureStorage.write(
+-      key: _sessionCookieKey,
+-      value: sessionId,
+-    );
+-    await _secureStorage.write(
+-      key: _userIdKey,
+-      value: user.id.toString(),
+-    );
++    await _writeSessionStorage(() async {
++      _checkEpoch(epoch);
++      await _secureStorage.write(key: _sessionCookieKey, value: sessionId);
++      _checkEpoch(epoch);
++      await _secureStorage.write(key: _userIdKey, value: user.id.toString());
++    });
++    _checkEpoch(epoch);
++    _persistSessionCookie = true;
+   }
+ 
+   String _extractErrorMessage(String responseBody, int statusCode) {
+@@ -897,13 +1211,17 @@ class RestoredSession {
+   });
+ }
+ 
++enum SessionConnection { online, offline, unavailable, expired }
++
+ class ApiException implements Exception {
+   final String message;
+   final int? statusCode;
++  final bool isNetworkFailure;
+ 
+   const ApiException(
+     this.message, {
+     this.statusCode,
++    this.isNetworkFailure = false,
+   });
+ 
+   @override
+diff --git a/mobile/lib/features/auth/screens/auth_screen.dart b/mobile/lib/features/auth/screens/auth_screen.dart
+index a3da483..6454dec 100644
+--- a/mobile/lib/features/auth/screens/auth_screen.dart
++++ b/mobile/lib/features/auth/screens/auth_screen.dart
+@@ -253,7 +253,7 @@ class _AuthScreenState extends State<AuthScreen>
+           password: _loginPasswordController.text,
+         );
+ 
+-        final restored = await ApiClient.instance.restoreSession();
++        final restored = await ApiClient.instance.restoreSession(allowOffline: false);
+         if (restored == null)
+         {
+           throw const ApiException(
+diff --git a/mobile/lib/features/home/screens/home_screen.dart b/mobile/lib/features/home/screens/home_screen.dart
+index ffd72b8..28f3121 100644
+--- a/mobile/lib/features/home/screens/home_screen.dart
++++ b/mobile/lib/features/home/screens/home_screen.dart
+@@ -72,8 +72,9 @@ class _HomeScreenState extends State<HomeScreen>
+     keepScrollOffset: false,
+   );
+ 
+-  final _stepService = StepTrackingService(
+-    HealthConnectStepSource(), StepRepository.instance,
++  late final _stepService = StepTrackingService(
++    HealthConnectStepSource(), _ForegroundStepRepository((id) =>
++      mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == id),
+   );
+   Timer? _stepTimer;
+   StreamSubscription<List<ConnectivityResult>>? _networkSubscription;
+@@ -104,6 +105,7 @@ class _HomeScreenState extends State<HomeScreen>
+   bool _homeScrollPauseReached = false;
+   bool _allowHomeScrollPastPause = false;
+   bool _isLoggingOut = false;
++  bool _reauthDialogOpen = false;
+   late final AnimationController _operationFeedbackController;
+   OverlayEntry? _operationFeedbackEntry;
+   Timer? _operationFeedbackTimer;
+@@ -138,6 +140,10 @@ class _HomeScreenState extends State<HomeScreen>
+     _networkRevision++;
+     if (!mounted || _isLoggingOut || !_networkActive) return;
+     final online = results.any((r) => r != ConnectivityResult.none);
++    if (!online) {
++      ApiClient.instance.networkLost();
++      setState(() {});
++    }
+     if (_stepSync.networkChanged(online)) {
+       _reconnectOnly = true;
+       unawaited(_finishStepRefresh());
+@@ -150,9 +156,12 @@ class _HomeScreenState extends State<HomeScreen>
+       final results = await Connectivity().checkConnectivity();
+       if (mounted && !_isLoggingOut && _networkActive &&
+           revision == _networkRevision) {
+-        _stepSync.networkChanged(
+-          results.any((r) => r != ConnectivityResult.none),
+-        );
++        final online = results.any((r) => r != ConnectivityResult.none);
++        if (!online) {
++          ApiClient.instance.networkLost();
++          setState(() {});
++        }
++        _stepSync.networkChanged(online);
+       }
+     } catch (error) {
+       debugPrint('LudoStep connectivity: ${error.runtimeType}');
+@@ -298,7 +307,31 @@ class _HomeScreenState extends State<HomeScreen>
+     final force = _forceBalanceRefresh || !_reconnectOnly;
+     _forceBalanceRefresh = false;
+     _reconnectOnly = false;
++    final api = ApiClient.instance;
++    if (api.connection == SessionConnection.expired) return false;
++    if (api.connection != SessionConnection.online) {
++      try {
++        if (!await api.recoverConnection(userId)) {
++          if (mounted && !_isLoggingOut) setState(() {});
++          if (api.currentUser == null && mounted && !_isLoggingOut) await _logout();
++          if (force) _forceBalanceRefresh = true;
++          return false;
++        }
++      } catch (_) {
++        if (mounted && !_isLoggingOut) setState(() {});
++        if (force) _forceBalanceRefresh = true;
++        return false;
++      }
++    }
++    if (!mounted || _isLoggingOut || api.currentUser?.id != userId) return false;
+     final ok = await StepSyncRuntime.run(userId, refreshBalance: force);
++    if (!ok && mounted && !_isLoggingOut && api.currentUser?.id == userId) {
++      // Dedicated background transport does not modify interactive cookies.
++      // Verify an unsuccessful batch to distinguish an expired session from a retry.
++      try { await api.recoverConnection(userId); } catch (_) { /* Retry later. */ }
++      if (api.currentUser == null && mounted && !_isLoggingOut) await _logout();
++    }
++    if (mounted && !_isLoggingOut) setState(() {});
+     if (!ok && force) _forceBalanceRefresh = true;
+     await _refreshDisplayedResource(userId);
+     return ok;
+@@ -322,6 +355,7 @@ class _HomeScreenState extends State<HomeScreen>
+     final userId = ApiClient.instance.currentUser?.id;
+     if (userId == null) {
+       setState(() { _isLoadingSteps = false; _stepsError = 'Нет пользователя'; });
++      await _logout();
+       return;
+     }
+     final now = DateTime.now();
+@@ -756,6 +790,29 @@ class _HomeScreenState extends State<HomeScreen>
+     }
+   }
+ 
++  Future<void> _requestReauthentication() async {
++    final api = ApiClient.instance;
++    final user = api.currentUser;
++    if (user == null || _isLoggingOut || _reauthDialogOpen) return;
++    _reauthDialogOpen = true;
++    try {
++      final success = await showDialog<bool>(
++        context: context,
++        barrierDismissible: false,
++        builder: (_) => _ReauthenticationDialog(user: user),
++      );
++      if (!mounted || _isLoggingOut || api.currentUser?.id != user.id) return;
++      setState(() {});
++      if (success == true) {
++        _forceBalanceRefresh = true;
++        _stepSync.requestSoon();
++        await _refreshNetworkAndSteps();
++      }
++    } finally {
++      _reauthDialogOpen = false;
++    }
++  }
++
+   // Завершает серверную сессию, удаляет её с устройства и возвращает
+   // пользователя на начальный экран приложения.
+   Future<void> _logout() async
+@@ -771,6 +828,17 @@ class _HomeScreenState extends State<HomeScreen>
+     _stepTimer?.cancel();
+     _stepSync.stop();
+     _stopNetworkListener();
++    final logoutResult = () async {
++      try {
++        await ApiClient.instance.logout();
++        return null;
++      } catch (error, stackTrace) {
++        debugPrint('Logout error: $error');
++        debugPrintStack(stackTrace: stackTrace);
++        return 'Локальная сессия удалена, но сервер не подтвердил выход. '
++            'Проверьте подключение к backend.';
++      }
++    }();
+     if (stepUserId != null) {
+       try {
+         await BackgroundStepService.instance.cancelSync(stepUserId);
+@@ -785,8 +853,6 @@ class _HomeScreenState extends State<HomeScreen>
+         // The worker also verifies the persisted account before reading/writing.
+       }
+     }
+-    String? warning;
+-
+     try
+     {
+       await WalkReminderNotificationService.instance.cancelAll();
+@@ -797,17 +863,7 @@ class _HomeScreenState extends State<HomeScreen>
+       debugPrintStack(stackTrace: stackTrace);
+     }
+ 
+-    try
+-    {
+-      await ApiClient.instance.logout();
+-    }
+-    catch (error, stackTrace)
+-    {
+-      debugPrint('Logout error: $error');
+-      debugPrintStack(stackTrace: stackTrace);
+-      warning = 'Локальная сессия удалена, но сервер не подтвердил выход. '
+-          'Проверьте подключение к backend.';
+-    }
++    final warning = await logoutResult;
+ 
+     if (!mounted) return;
+ 
+@@ -823,7 +879,7 @@ class _HomeScreenState extends State<HomeScreen>
+       WidgetsBinding.instance.addPostFrameCallback((_) {
+         messenger.showSnackBar(
+           SnackBar(
+-            content: Text(warning!),
++            content: Text(warning),
+             backgroundColor: const Color(0xFF75453D),
+             behavior: SnackBarBehavior.floating,
+           ),
+@@ -1794,7 +1850,32 @@ class _HomeScreenState extends State<HomeScreen>
+                 ),
+               ),
+             ),
+-            SafeArea(child: page),
++            SafeArea(child: Column(
++              children: [
++                if (ApiClient.instance.connection != SessionConnection.online)
++                  Material(
++                    color: _HomeColors.surface,
++                    child: Padding(
++                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
++                      child: Row(children: [
++                        const Icon(Icons.cloud_off_rounded, size: 15, color: _HomeColors.secondary),
++                        const SizedBox(width: 8),
++                        Expanded(child: Text(
++                          switch (ApiClient.instance.connection) {
++                            SessionConnection.expired => 'Требуется повторный вход',
++                            SessionConnection.offline => 'Нет соединения',
++                            _ => 'Сервер недоступен',
++                          },
++                          style: const TextStyle(fontSize: 12, color: _HomeColors.secondary),
++                        )),
++                        if (ApiClient.instance.connection == SessionConnection.expired)
++                          TextButton(onPressed: _isLoggingOut ? null : _requestReauthentication, child: const Text('Войти')),
++                      ]),
++                    ),
++                  ),
++                Expanded(child: page),
++              ],
++            )),
+           ],
+         ),
+         bottomNavigationBar: _buildBottomNavigation(),
+@@ -3343,3 +3424,87 @@ class _WeeklyChartPainter extends CustomPainter {
+     return false;
+   }
+ }
++
++
++/// Reauthentication does not replace the local account or close the step counter.
++class _ReauthenticationDialog extends StatefulWidget {
++  const _ReauthenticationDialog({required this.user});
++  final LudoUser user;
++
++  @override
++  State<_ReauthenticationDialog> createState() => _ReauthenticationDialogState();
++}
++
++class _ReauthenticationDialogState extends State<_ReauthenticationDialog> {
++  final _password = TextEditingController();
++  bool _busy = false;
++  String? _error;
++
++  @override
++  void dispose() {
++    _password.dispose();
++    super.dispose();
++  }
++
++  Future<void> _submit() async {
++    if (_busy) return;
++    if (_password.text.isEmpty) {
++      setState(() => _error = 'Введите пароль.');
++      return;
++    }
++    setState(() { _busy = true; _error = null; });
++    try {
++      await ApiClient.instance.reauthenticate(userId: widget.user.id, password: _password.text);
++      if (mounted) Navigator.of(context).pop(true);
++    } catch (error) {
++      if (!mounted) return;
++      setState(() {
++        _busy = false;
++        _error = error is ApiException ? error.message : 'Не удалось войти. Попробуйте ещё раз.';
++      });
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) => PopScope(
++    canPop: !_busy,
++    child: AlertDialog(
++      title: const Text('Повторный вход'),
++      content: Column(
++        mainAxisSize: MainAxisSize.min,
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Text(widget.user.email),
++          const SizedBox(height: 12),
++          TextField(
++            controller: _password,
++            obscureText: true,
++            enabled: !_busy,
++            autocorrect: false,
++            enableSuggestions: false,
++            onSubmitted: (_) => _submit(),
++            decoration: InputDecoration(labelText: 'Пароль', errorText: _error),
++          ),
++        ],
++      ),
++      actions: [
++        TextButton(onPressed: _busy ? null : () => Navigator.of(context).pop(false),
++          child: const Text('Позже')),
++        FilledButton(onPressed: _busy ? null : _submit,
++          child: Text(_busy ? 'Вход…' : 'Войти')),
++      ],
++    ),
++  );
++}
++
++
++class _ForegroundStepRepository extends StepRepository {
++  _ForegroundStepRepository(this.isCurrent);
++  final bool Function(int) isCurrent;
++
++  @override
++  Future<DailySteps> save(DailySteps day) async {
++    if (!isCurrent(day.userId)) throw StateError('Step collection session changed');
++    return super.save(day);
++  }
++}
+diff --git a/mobile/lib/features/inventory/screens/inventory_screen.dart b/mobile/lib/features/inventory/screens/inventory_screen.dart
+index 1ed6932..7dd6dd8 100644
+--- a/mobile/lib/features/inventory/screens/inventory_screen.dart
++++ b/mobile/lib/features/inventory/screens/inventory_screen.dart
+@@ -1,5 +1,6 @@
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
++import '../../../core/network/api_client.dart';
+ 
+ import '../../step_tracking/models/daily_steps.dart';
+ import '../../step_tracking/repositories/step_repository.dart';
+@@ -80,6 +81,12 @@ class _InventoryScreenState extends State<InventoryScreen> {
+       return;
+     }
+ 
++    final online = await ApiClient.instance.verifyOnline(widget.userId);
++    if (!mounted) return;
++    if (!online) {
++      _showMessage('Для назначения множителя необходимо подключение к серверу.');
++      return;
++    }
+     final assigned = await showDialog<bool>(
+       context: context,
+       barrierDismissible: false,
+@@ -1059,6 +1066,10 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
+       _error = null;
+     });
+     try {
++      if (!await ApiClient.instance.verifyOnline(widget.userId)) {
++        throw StateError('Для назначения множителя необходимо подключение к серверу.');
++      }
++      if (!mounted) return;
+       await TaskRewardsStore.instance.assignModifier(
+         userId: widget.userId,
+         itemId: widget.item.id,
+diff --git a/mobile/lib/features/profile/services/app_settings_preferences.dart b/mobile/lib/features/profile/services/app_settings_preferences.dart
+index e3fe553..d4024f5 100644
+--- a/mobile/lib/features/profile/services/app_settings_preferences.dart
++++ b/mobile/lib/features/profile/services/app_settings_preferences.dart
+@@ -1,6 +1,6 @@
+ import 'dart:convert';
+ 
+-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import '../../../core/database/local_settings_cache.dart';
+ 
+ /// Preferences that change the app interface on this device.
+ /// Values are stored separately for each authenticated account.
+@@ -59,12 +59,10 @@ class AppSettingsPreferencesStore {
+   static final AppSettingsPreferencesStore instance =
+       AppSettingsPreferencesStore._();
+ 
+-  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+-
+   String _keyForUser(int userId) => 'ludostep.preferences.app_settings.$userId';
+ 
+   Future<AppSettingsPreferences> load(int userId) async {
+-    final raw = await _storage.read(key: _keyForUser(userId));
++    final raw = await LocalSettingsCache.instance.read(userId, _keyForUser(userId));
+     if (raw == null || raw.isEmpty) {
+       return const AppSettingsPreferences();
+     }
+@@ -82,9 +80,9 @@ class AppSettingsPreferencesStore {
+   }
+ 
+   Future<void> save(int userId, AppSettingsPreferences preferences) async {
+-    await _storage.write(
+-      key: _keyForUser(userId),
+-      value: jsonEncode(preferences.toJson()),
++    await LocalSettingsCache.instance.write(
++      userId, _keyForUser(userId),
++      jsonEncode(preferences.toJson()),
+     );
+   }
+ }
+diff --git a/mobile/lib/features/profile/services/appearance_preferences.dart b/mobile/lib/features/profile/services/appearance_preferences.dart
+index f679987..a9ea339 100644
+--- a/mobile/lib/features/profile/services/appearance_preferences.dart
++++ b/mobile/lib/features/profile/services/appearance_preferences.dart
+@@ -1,6 +1,6 @@
+ import 'dart:convert';
+ 
+-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import '../../../core/database/local_settings_cache.dart';
+ 
+ /// Local appearance choices for one Ludo-Step account.
+ /// Unlock states are currently demo data until cosmetics are connected
+@@ -59,12 +59,10 @@ class AppearancePreferencesStore {
+   static final AppearancePreferencesStore instance =
+       AppearancePreferencesStore._();
+ 
+-  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+-
+   String _keyForUser(int userId) => 'ludostep.preferences.appearance.$userId';
+ 
+   Future<AppearancePreferences> load(int userId) async {
+-    final raw = await _storage.read(key: _keyForUser(userId));
++    final raw = await LocalSettingsCache.instance.read(userId, _keyForUser(userId));
+     if (raw == null || raw.isEmpty) return const AppearancePreferences();
+ 
+     try {
+@@ -80,9 +78,9 @@ class AppearancePreferencesStore {
+   }
+ 
+   Future<void> save(int userId, AppearancePreferences preferences) async {
+-    await _storage.write(
+-      key: _keyForUser(userId),
+-      value: jsonEncode(preferences.toJson()),
++    await LocalSettingsCache.instance.write(
++      userId, _keyForUser(userId),
++      jsonEncode(preferences.toJson()),
+     );
+   }
+ }
+diff --git a/mobile/lib/features/profile/services/goals_reminder_settings.dart b/mobile/lib/features/profile/services/goals_reminder_settings.dart
+index 9304119..2bf0f56 100644
+--- a/mobile/lib/features/profile/services/goals_reminder_settings.dart
++++ b/mobile/lib/features/profile/services/goals_reminder_settings.dart
+@@ -1,6 +1,6 @@
+ import 'dart:convert';
+ 
+-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import '../../../core/database/local_settings_cache.dart';
+ 
+ /// Локальные настройки дневной активности и напоминаний конкретного аккаунта.
+ /// Позже эти же поля можно синхронизировать с backend без изменения UI.
+@@ -80,12 +80,10 @@ class GoalsReminderSettingsStore {
+   static final GoalsReminderSettingsStore instance =
+       GoalsReminderSettingsStore._();
+ 
+-  static final FlutterSecureStorage _storage = FlutterSecureStorage();
+-
+   String _keyForUser(int userId) => 'ludostep.preferences.goals_reminders.$userId';
+ 
+   Future<GoalsReminderSettings> load(int userId) async {
+-    final raw = await _storage.read(key: _keyForUser(userId));
++    final raw = await LocalSettingsCache.instance.read(userId, _keyForUser(userId));
+     if (raw == null || raw.isEmpty) {
+       return const GoalsReminderSettings();
+     }
+@@ -103,9 +101,9 @@ class GoalsReminderSettingsStore {
+   }
+ 
+   Future<void> save(int userId, GoalsReminderSettings settings) async {
+-    await _storage.write(
+-      key: _keyForUser(userId),
+-      value: jsonEncode(settings.toJson()),
++    await LocalSettingsCache.instance.write(
++      userId, _keyForUser(userId),
++      jsonEncode(settings.toJson()),
+     );
+   }
+ }
+diff --git a/mobile/lib/features/profile/services/notification_preferences.dart b/mobile/lib/features/profile/services/notification_preferences.dart
+index de72ecb..91c2783 100644
+--- a/mobile/lib/features/profile/services/notification_preferences.dart
++++ b/mobile/lib/features/profile/services/notification_preferences.dart
+@@ -1,6 +1,6 @@
+ import 'dart:convert';
+ 
+-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import '../../../core/database/local_settings_cache.dart';
+ 
+ /// Preferences for the notification categories shown in the profile.
+ /// Values are stored separately for each signed-in account on this device.
+@@ -61,12 +61,10 @@ class NotificationPreferencesStore {
+   static final NotificationPreferencesStore instance =
+       NotificationPreferencesStore._();
+ 
+-  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+-
+   String _keyForUser(int userId) => 'ludostep.preferences.notifications.$userId';
+ 
+   Future<NotificationPreferences> load(int userId) async {
+-    final raw = await _storage.read(key: _keyForUser(userId));
++    final raw = await LocalSettingsCache.instance.read(userId, _keyForUser(userId));
+     if (raw == null || raw.isEmpty) {
+       return const NotificationPreferences();
+     }
+@@ -84,9 +82,9 @@ class NotificationPreferencesStore {
+   }
+ 
+   Future<void> save(int userId, NotificationPreferences preferences) async {
+-    await _storage.write(
+-      key: _keyForUser(userId),
+-      value: jsonEncode(preferences.toJson()),
++    await LocalSettingsCache.instance.write(
++      userId, _keyForUser(userId),
++      jsonEncode(preferences.toJson()),
+     );
+   }
+ }
+diff --git a/mobile/lib/features/resources/repositories/resource_cache.dart b/mobile/lib/features/resources/repositories/resource_cache.dart
+index 5ff08c6..0b7ab49 100644
+--- a/mobile/lib/features/resources/repositories/resource_cache.dart
++++ b/mobile/lib/features/resources/repositories/resource_cache.dart
+@@ -37,6 +37,7 @@ class ResourceCache {
+   // Called in the SAME transaction as a step ACK. This also covers a process
+   // dying just after the ACK but before the runtime can fetch its snapshot.
+   Future<int> markDirtyInTransaction(DatabaseExecutor txn, int userId) async {
++    await LocalDatabase.ensureUser(txn, userId);
+     await txn.insert(table, {'user_id': userId}, conflictAlgorithm: ConflictAlgorithm.ignore);
+     await txn.rawUpdate('UPDATE $table SET generation = generation + 1 WHERE user_id = ?', [userId]);
+     return (await _row(txn, userId))!['generation'] as int;
+diff --git a/mobile/lib/features/step_tracking/repositories/step_repository.dart b/mobile/lib/features/step_tracking/repositories/step_repository.dart
+index ece9cf4..b023ba9 100644
+--- a/mobile/lib/features/step_tracking/repositories/step_repository.dart
++++ b/mobile/lib/features/step_tracking/repositories/step_repository.dart
+@@ -32,6 +32,7 @@ class StepRepository {
+   Future<DailySteps> save(DailySteps day) async {
+     final db = await LocalDatabase.instance.database;
+     return db.transaction((txn) async {
++      await LocalDatabase.ensureUser(txn, day.userId);
+       final args = [day.userId, day.date];
+       const where = 'user_id = ? AND step_date = ?';
+       final rows = await txn.query(_table, where: where, whereArgs: args);

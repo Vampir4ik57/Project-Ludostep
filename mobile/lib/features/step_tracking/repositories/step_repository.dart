@@ -32,6 +32,7 @@ class StepRepository {
   Future<DailySteps> save(DailySteps day) async {
     final db = await LocalDatabase.instance.database;
     return db.transaction((txn) async {
+      await LocalDatabase.ensureUser(txn, day.userId);
       final args = [day.userId, day.date];
       const where = 'user_id = ? AND step_date = ?';
       final rows = await txn.query(_table, where: where, whereArgs: args);

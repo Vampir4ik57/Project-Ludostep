@@ -56,4 +56,31 @@ void main() {
     await cache.save(user, snapshot(3, 910), pending);
     expect(await cache.needsRefresh(user), isFalse);
   });
+  testWidgets('pending resources from several dates survive midnight and separate ACKs', (_) async {
+    final generation = await cache.markDirty(user);
+    await cache.save(user, snapshot(0, 1000), generation);
+    final yesterday = await StepRepository.instance.save(DailySteps(userId: user, date: date,
+      count: 8550, updatedAt: now, source: 'health_connect'));
+    final today = await StepRepository.instance.save(DailySteps(userId: user, date: '2026-12-06',
+      count: 150, updatedAt: now.add(const Duration(days: 1)), source: 'health_connect'));
+    expect(await cache.displayBalance(user), 1086);
+    expect(await StepSyncRepository().confirm(yesterday, 8550, now), isTrue);
+    expect(await cache.displayBalance(user), 1086);
+    final first = await cache.markDirty(user);
+    await cache.save(user, ResourceSnapshot(balance: 1085, earnTotal: 1085, spentTotal: 0,
+      stepsPerResource: 100, version: 1, days: {date: const ResourceDay(stepDate: date,
+        stepCount: 8550, exchangeRate: 100, multiplierHundredths: 100, creditedResource: 85)}), first);
+    expect(await cache.displayBalance(user), 1086);
+    expect(await StepSyncRepository().confirm(today, 150, now.add(const Duration(days: 1))), isTrue);
+    final second = await cache.markDirty(user);
+    await cache.save(user, ResourceSnapshot(balance: 1086, earnTotal: 1086, spentTotal: 0,
+      stepsPerResource: 100, version: 2, days: {
+        date: const ResourceDay(stepDate: date, stepCount: 8550, exchangeRate: 100,
+          multiplierHundredths: 100, creditedResource: 85),
+        '2026-12-06': const ResourceDay(stepDate: '2026-12-06', stepCount: 150, exchangeRate: 100,
+          multiplierHundredths: 100, creditedResource: 1),
+      }), second);
+    expect(await cache.displayBalance(user), 1086);
+  });
+
 }
