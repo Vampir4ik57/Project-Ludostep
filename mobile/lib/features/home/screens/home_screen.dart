@@ -19,6 +19,7 @@ import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
+import '../../tasks/screens/tasks_screen.dart';
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -182,9 +183,9 @@ class _HomeScreenState extends State<HomeScreen>
     {
       _networkActive = true;
       _stepSync.requestSoon();
-      _lastStepHistoryDate = null;
-      _backgroundScheduled = false;
-      _backgroundChecked = false;
+      // Do not reset background collection flags on every foreground return.
+      // The background task is already registered for this account; enabling
+      // it again can create unnecessary repeated setup work.
       unawaited(_refreshNetworkAndSteps());
       _startStepTimer();
     } else {
@@ -1441,12 +1442,24 @@ class _HomeScreenState extends State<HomeScreen>
     switch (_selectedIndex)
     {
       case 0:
-        page = _buildPlaceholderPage(
-          icon: Icons.error_outline_rounded,
-          title: 'Задания',
-          description: 'Здесь появятся ежедневные задания '
-              'и дополнительные активности.',
-        );
+        final userId = ApiClient.instance.currentUser?.id;
+        page = userId == null
+            ? _buildPlaceholderPage(
+                icon: Icons.error_outline_rounded,
+                title: 'Задания',
+                description: 'Войдите в аккаунт, чтобы видеть свои задания.',
+              )
+            : TasksScreen(
+                userId: userId,
+                stepsToday: _stepsToday,
+                dailyGoal: _dailyGoal,
+                onInventoryPressed: () {
+                  _showMessage('Инвентарь скоро появится.');
+                },
+                onProfilePressed: () {
+                  _showProfilePanel();
+                },
+              );
         break;
       case 1:
         page = _buildPlaceholderPage(
