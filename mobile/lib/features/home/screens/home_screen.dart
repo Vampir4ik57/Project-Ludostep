@@ -5,7 +5,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import '../../../core/network/api_client.dart';
 import '../../onboarding/screens/welcome_screen.dart';
 import '../../profile/widgets/profile_panel.dart';
@@ -19,6 +19,8 @@ import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
+import '../../tasks/screens/tasks_screen.dart';
+import '../../inventory/screens/inventory_screen.dart';
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -62,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen>
   // 0 — задания, 1 — колесо, 2 — главная,
   // 3 — награды, 4 — карта.
   int _selectedIndex = 2;
+  int _tasksRevision = 0;
 
   final ScrollController _scrollController = ScrollController(
     initialScrollOffset: 0,
@@ -87,6 +90,14 @@ class _HomeScreenState extends State<HomeScreen>
   int _stepsToday = 0;
   bool _isLoadingSteps = true;
   String? _stepsError;
+
+  // Cached daily totals used by the real weekly activity chart.
+  List<DailySteps> _weeklyStepHistory = const [];
+  bool _isLoadingWeeklyHistory = true;
+  int _weeklyHistoryRequest = 0;
+  int _selectedWeeklyDayIndex = 6;
+  bool _homeScrollPauseReached = false;
+  bool _allowHomeScrollPastPause = false;
   bool _isLoggingOut = false;
   late final AnimationController _operationFeedbackController;
   OverlayEntry? _operationFeedbackEntry;
@@ -182,9 +193,9 @@ class _HomeScreenState extends State<HomeScreen>
     {
       _networkActive = true;
       _stepSync.requestSoon();
-      _lastStepHistoryDate = null;
-      _backgroundScheduled = false;
-      _backgroundChecked = false;
+      // Do not reset background collection flags on every foreground return.
+      // The background task is already registered for this account; enabling
+      // it again can create unnecessary repeated setup work.
       unawaited(_refreshNetworkAndSteps());
       _startStepTimer();
     } else {
@@ -276,6 +287,7 @@ class _HomeScreenState extends State<HomeScreen>
         _stepsToday = cached?.count ?? 0;
         _isLoadingSteps = cached == null;
       });
+      unawaited(_loadWeeklyHistory(userId));
       final day = await _stepService.refreshToday(userId, now);
       if (!isCurrent()) return;
       setState(() { _stepsToday = day.count; _stepsError = null; });
@@ -293,6 +305,7 @@ class _HomeScreenState extends State<HomeScreen>
           // Retry history on the next foreground refresh without hiding today.
         }
       }
+      await _loadWeeklyHistory(userId);
     } catch (error) {
       if (isCurrent()) {
         setState(() { _stepsError = 'Данные не обновлены'; });
@@ -355,6 +368,70 @@ class _HomeScreenState extends State<HomeScreen>
     } finally {
       _configuringBackground = false;
     }
+  }
+
+  Future<void> _loadWeeklyHistory(int userId) async {
+    final request = ++_weeklyHistoryRequest;
+    try {
+      final history = await StepRepository.instance.getAllDays(userId);
+      if (!mounted || request != _weeklyHistoryRequest ||
+          ApiClient.instance.currentUser?.id != userId) {
+        return;
+      }
+      setState(() {
+        _weeklyStepHistory = history;
+        _isLoadingWeeklyHistory = false;
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Weekly chart history error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (!mounted || request != _weeklyHistoryRequest) return;
+      setState(() => _isLoadingWeeklyHistory = false);
+    }
+  }
+
+  List<_WeeklyChartDay> get _weeklyChartDays {
+    final today = DateTime.now();
+    final todayOnly = DateTime(today.year, today.month, today.day);
+    final byDate = <String, DailySteps>{
+      for (final day in _weeklyStepHistory) day.date: day,
+    };
+
+    return List<_WeeklyChartDay>.generate(7, (index) {
+      final date = todayOnly.subtract(Duration(days: 6 - index));
+      final key = DailySteps.dateKey(date);
+      final stored = byDate[key];
+
+      // Days without a stored reading are represented as zero, not as gaps.
+      var steps = stored?.count ?? 0;
+
+      if (index == 6) {
+        if (stored != null) {
+          steps = math.max(stored.count, _stepsToday).toInt();
+        } else if (_stepsError == null && !_isLoadingSteps) {
+          steps = _stepsToday;
+        }
+      }
+
+      return _WeeklyChartDay(
+        date: date,
+        steps: steps,
+        isToday: index == 6,
+      );
+    });
+  }
+
+  String _weekdayShort(DateTime date) {
+    const names = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+    return names[date.weekday - 1];
+  }
+
+  String _shortDate(DateTime date) {
+    const months = [
+      'янв', 'фев', 'мар', 'апр', 'мая', 'июн',
+      'июл', 'авг', 'сен', 'окт', 'ноя', 'дек',
+    ];
+    return '${date.day} ${months[date.month - 1]}';
   }
 
   // ==========================================
@@ -705,6 +782,30 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  Future<void> _openInventory() async
+  {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null)
+    {
+      _showMessage('Войдите в аккаунт, чтобы открыть инвентарь.');
+      return;
+    }
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => InventoryScreen(
+          userId: userId,
+          onNavigateToTab: _selectTab,
+          onSettingsPressed: () { unawaited(_showProfilePanel()); },
+        ),
+      ),
+    );
+
+    // Recreate the tasks tab after returning so its wallet reflects any item
+    // that was consumed or assigned in the inventory.
+    if (mounted) setState(() => _tasksRevision++);
+  }
+
   void _selectTab(int index)
   {
     setState(()
@@ -812,8 +913,20 @@ class _HomeScreenState extends State<HomeScreen>
   // WEEKLY ACTIVITY
   // ==========================================
 
-  Widget _buildWeeklyActivity()
-  {
+  Widget _buildWeeklyActivity() {
+    final days = _weeklyChartDays;
+    final values = days.map((day) => day.steps).toList(growable: false);
+    final selectedIndex = _selectedWeeklyDayIndex.clamp(0, days.length - 1).toInt();
+    final selectedDay = days[selectedIndex];
+    final selectedLabel = selectedDay.isToday
+        ? 'Сегодня'
+        : _shortDate(selectedDay.date);
+    final selectedValue = '${_formatNumber(selectedDay.steps)} шагов';
+    final visibleDates = days.map((day) => DailySteps.dateKey(day.date)).toSet();
+    final hasAnyData = _weeklyStepHistory.any(
+      (day) => visibleDates.contains(day.date),
+    );
+
     return Container(
       padding: const EdgeInsets.fromLTRB(15, 14, 15, 12),
       decoration: BoxDecoration(
@@ -851,61 +964,132 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
               ),
-              GestureDetector(
-                onTap: () => _showMessage(
-                  'Подробная статистика появится позже.',
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 5,
                 ),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF173B2E),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: const Row(
-                    children: [
-                      Text(
-                        'Шаги',
-                        style: TextStyle(
-                          color: _HomeColors.secondary,
-                          fontSize: 10,
-                        ),
-                      ),
-                      SizedBox(width: 2),
-                      Icon(
-                        Icons.keyboard_arrow_right_rounded,
-                        color: _HomeColors.muted,
-                        size: 16,
-                      ),
-                    ],
+                decoration: BoxDecoration(
+                  color: const Color(0xFF173B2E),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: const Text(
+                  '7 ДНЕЙ',
+                  style: TextStyle(
+                    color: _HomeColors.secondary,
+                    fontSize: 9,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.35,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 15),
-          const SizedBox(
-            height: 88,
+          const SizedBox(height: 13),
+          SizedBox(
+            height: 96,
             width: double.infinity,
-            child: CustomPaint(
-              painter: _WeeklyChartPainter(),
+            child: Builder(
+              builder: (chartContext) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (details) {
+                  final renderObject = chartContext.findRenderObject();
+                  if (renderObject is! RenderBox || renderObject.size.width <= 0) {
+                    return;
+                  }
+                  final fraction = (details.localPosition.dx /
+                          renderObject.size.width)
+                      .clamp(0.0, 0.999999);
+                  final index = (fraction * days.length).floor();
+                  if (index != _selectedWeeklyDayIndex) {
+                    setState(() => _selectedWeeklyDayIndex = index);
+                  }
+                },
+                child: CustomPaint(
+                  size: Size.infinite,
+                  painter: _WeeklyChartPainter(
+                    values: values,
+                    selectedIndex: selectedIndex,
+                  ),
+                ),
+              ),
             ),
           ),
-          const SizedBox(height: 8),
-          const Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _WeekDayLabel('Пн'),
-              _WeekDayLabel('Вт'),
-              _WeekDayLabel('Ср'),
-              _WeekDayLabel('Чт'),
-              _WeekDayLabel('Пт'),
-              _WeekDayLabel('Сб'),
-              _WeekDayLabel('Вс'),
-            ],
+          const SizedBox(height: 7),
+          Row(
+            children: List<Widget>.generate(days.length, (index) {
+              final isSelected = index == selectedIndex;
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _selectedWeeklyDayIndex = index),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Text(
+                      _weekdayShort(days[index].date),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: isSelected
+                            ? _HomeColors.mintBright
+                            : _HomeColors.muted,
+                        fontSize: 10,
+                        fontWeight: isSelected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
           ),
+          const SizedBox(height: 9),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0B251C),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _HomeColors.border.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '$selectedLabel · ${_shortDate(selectedDay.date)}',
+                    style: const TextStyle(
+                      color: _HomeColors.secondary,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                Text(
+                  selectedValue,
+                  style: const TextStyle(
+                    color: _HomeColors.text,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_isLoadingWeeklyHistory || _isLoadingSteps || !hasAnyData) ...[
+            const SizedBox(height: 5),
+            Text(
+              _isLoadingWeeklyHistory || _isLoadingSteps
+                  ? 'Загружаем историю шагов…'
+                  : 'Пока нет сохранённых шагов — дни отображаются как 0',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: _HomeColors.muted,
+                fontSize: 9,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1184,6 +1368,39 @@ class _HomeScreenState extends State<HomeScreen>
   // HOME PAGE / SCROLL
   // ==========================================
 
+  bool _handleHomeScrollNotification(
+    ScrollNotification notification,
+    double pauseOffset,
+  ) {
+    if (notification is ScrollEndNotification &&
+        !_allowHomeScrollPastPause &&
+        (notification.metrics.pixels - pauseOffset).abs() <= 2) {
+      _homeScrollPauseReached = true;
+    }
+
+    if (notification is ScrollStartNotification &&
+        _homeScrollPauseReached &&
+        !_allowHomeScrollPastPause &&
+        (notification.metrics.pixels - pauseOffset).abs() <= 2) {
+      setState(() {
+        _allowHomeScrollPastPause = true;
+        _homeScrollPauseReached = false;
+      });
+    }
+
+    if (notification is UserScrollNotification &&
+        notification.direction == ScrollDirection.reverse &&
+        notification.metrics.pixels < pauseOffset - 2 &&
+        (_allowHomeScrollPastPause || _homeScrollPauseReached)) {
+      setState(() {
+        _allowHomeScrollPastPause = false;
+        _homeScrollPauseReached = false;
+      });
+    }
+
+    return false;
+  }
+
   Widget _buildHomePage()
   {
     final screenSize = MediaQuery.sizeOf(context);
@@ -1197,15 +1414,23 @@ class _HomeScreenState extends State<HomeScreen>
       screenSize.width * 0.29,
       112.0,
     );
+    final circlePauseOffset = expandedCircle - collapsedCircle;
 
-    return ScrollConfiguration(
-      behavior: ScrollConfiguration.of(context).copyWith(
-        overscroll: false,
-      ),
-      child: CustomScrollView(
-        controller: _scrollController,
-        physics: const ClampingScrollPhysics(),
-        slivers: [
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) =>
+          _handleHomeScrollNotification(notification, circlePauseOffset),
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(
+          overscroll: false,
+        ),
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: _HomeCirclePauseScrollPhysics(
+            pauseOffset: circlePauseOffset,
+            allowPastPause: _allowHomeScrollPastPause,
+            parent: const ClampingScrollPhysics(),
+          ),
+          slivers: [
           SliverPersistentHeader(
             pinned: true,
             delegate: _HomeHeaderDelegate(
@@ -1217,10 +1442,7 @@ class _HomeScreenState extends State<HomeScreen>
               date: _getTodayDate(),
               shortDate: _getShortDate(),
               progressLabel: _isLoadingSteps ? '...' : _getProgressLabel(),
-              onInventoryPressed: ()
-              {
-                _showMessage('Инвентарь скоро появится.');
-              },
+              onInventoryPressed: _openInventory,
               onProfilePressed: ()
               {
                 _showProfilePanel();
@@ -1271,7 +1493,8 @@ class _HomeScreenState extends State<HomeScreen>
           const SliverToBoxAdapter(
             child: SizedBox(height: 30),
           ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1441,12 +1664,23 @@ class _HomeScreenState extends State<HomeScreen>
     switch (_selectedIndex)
     {
       case 0:
-        page = _buildPlaceholderPage(
-          icon: Icons.error_outline_rounded,
-          title: 'Задания',
-          description: 'Здесь появятся ежедневные задания '
-              'и дополнительные активности.',
-        );
+        final userId = ApiClient.instance.currentUser?.id;
+        page = userId == null
+            ? _buildPlaceholderPage(
+                icon: Icons.error_outline_rounded,
+                title: 'Задания',
+                description: 'Войдите в аккаунт, чтобы видеть свои задания.',
+              )
+            : TasksScreen(
+                key: ValueKey('tasks-$_tasksRevision'),
+                userId: userId,
+                stepsToday: _stepsToday,
+                dailyGoal: _dailyGoal,
+                onInventoryPressed: _openInventory,
+                onProfilePressed: () {
+                  _showProfilePanel();
+                },
+              );
         break;
       case 1:
         page = _buildPlaceholderPage(
@@ -2086,6 +2320,46 @@ class _ExpeditionBackgroundPainter extends CustomPainter
 }
 
 // ==============================================
+// HOME HEADER PAUSE SCROLL PHYSICS
+// ==============================================
+
+/// Stops the first upward swipe exactly when the steps ring reaches its
+/// collapsed size. A new swipe resumes the page; scrolling back above the
+/// stop point arms the pause again.
+class _HomeCirclePauseScrollPhysics extends ClampingScrollPhysics {
+  const _HomeCirclePauseScrollPhysics({
+    required this.pauseOffset,
+    required this.allowPastPause,
+    super.parent,
+  });
+
+  final double pauseOffset;
+  final bool allowPastPause;
+
+  @override
+  _HomeCirclePauseScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return _HomeCirclePauseScrollPhysics(
+      pauseOffset: pauseOffset,
+      allowPastPause: allowPastPause,
+      parent: buildParent(ancestor),
+    );
+  }
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    if (!allowPastPause && value > pauseOffset) {
+      if (position.pixels < pauseOffset) {
+        return value - pauseOffset;
+      }
+      if (position.pixels >= pauseOffset) {
+        return value - position.pixels;
+      }
+    }
+    return super.applyBoundaryConditions(position, value);
+  }
+}
+
+// ==============================================
 // COLLAPSING HEADER
 // ==============================================
 
@@ -2128,8 +2402,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
     BuildContext context,
     double shrinkOffset,
     bool overlapsContent,
-  )
-  {
+  ) {
     final collapseProgress = (
       shrinkOffset / (maxExtent - minExtent)
     ).clamp(0.0, 1.0).toDouble();
@@ -2168,17 +2441,15 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
             ),
             const SizedBox(height: 6),
             Expanded(
-              child: ClipRect(
-                child: Center(
-                  child: _StepsRing(
-                    size: circleSize,
-                    steps: steps,
-                    dailyGoal: dailyGoal,
-                    isLoading: isLoading,
-                    date: date,
-                    shortDate: shortDate,
-                    progressLabel: progressLabel,
-                  ),
+              child: Center(
+                child: _StepsRing(
+                  size: circleSize,
+                  steps: steps,
+                  dailyGoal: dailyGoal,
+                  isLoading: isLoading,
+                  date: date,
+                  shortDate: shortDate,
+                  progressLabel: progressLabel,
                 ),
               ),
             ),
@@ -2772,71 +3043,49 @@ class _WheelNavPainter extends CustomPainter
 }
 
 // ==============================================
-// WEEK DAY LABEL
+// WEEKLY CHART DATA
 // ==============================================
 
-class _WeekDayLabel extends StatelessWidget
-{
-  final String text;
+class _WeeklyChartDay {
+  const _WeeklyChartDay({
+    required this.date,
+    required this.steps,
+    required this.isToday,
+  });
 
-  const _WeekDayLabel(this.text);
-
-  @override
-  Widget build(BuildContext context)
-  {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: _HomeColors.muted,
-        fontSize: 10,
-        fontWeight: FontWeight.w500,
-      ),
-    );
-  }
+  final DateTime date;
+  final int steps;
+  final bool isToday;
 }
 
 // ==============================================
-// WEEKLY CHART
+// WEEKLY CHART PAINTER
 // ==============================================
 
-class _WeeklyChartPainter extends CustomPainter
-{
-  const _WeeklyChartPainter();
+class _WeeklyChartPainter extends CustomPainter {
+  const _WeeklyChartPainter({
+    required this.values,
+    required this.selectedIndex,
+  });
 
-  // Демонстрационные значения активности.
-  // Позже заменим реальными данными Health Connect.
-  static const List<double> values = [
-    0.28,
-    0.65,
-    0.38,
-    0.42,
-    0.72,
-    0.50,
-    0.90,
-  ];
+  final List<int> values;
+  final int selectedIndex;
 
-  Path _createSmoothPath(List<Offset> points)
-  {
-    final path = Path()
-      ..moveTo(points.first.dx, points.first.dy);
-
-    for (int i = 0; i < points.length - 1; i++)
-    {
+  Path _createSmoothPath(List<Offset> points) {
+    final path = Path()..moveTo(points.first.dx, points.first.dy);
+    for (int i = 0; i < points.length - 1; i++) {
       final previous = points[math.max(0, i - 1)];
       final current = points[i];
       final next = points[i + 1];
       final nextNext = points[math.min(points.length - 1, i + 2)];
-
       final control1 = Offset(
         current.dx + (next.dx - previous.dx) / 6,
         current.dy + (next.dy - previous.dy) / 6,
       );
-
       final control2 = Offset(
         next.dx - (nextNext.dx - current.dx) / 6,
         next.dy - (nextNext.dy - current.dy) / 6,
       );
-
       path.cubicTo(
         control1.dx,
         control1.dy,
@@ -2846,64 +3095,57 @@ class _WeeklyChartPainter extends CustomPainter
         next.dy,
       );
     }
-
     return path;
   }
 
-  void _drawGrid(
-    Canvas canvas,
-    Size size,
-    double top,
-    double bottom,
-  )
-  {
-    final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.055)
-      ..strokeWidth = 1;
-
-    final height = bottom - top;
-
-    for (int i = 1; i <= 3; i++)
-    {
-      final y = top + height * i / 4;
-      canvas.drawLine(
-        Offset(0, y),
-        Offset(size.width, y),
-        gridPaint,
-      );
-    }
-  }
-
   @override
-  void paint(Canvas canvas, Size size)
-  {
-    if (size.width <= 0 || size.height <= 0) return;
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0 || values.isEmpty) return;
 
-    const topPadding = 9.0;
-    const bottomPadding = 6.0;
+    const leftPadding = 5.0;
+    const rightPadding = 5.0;
+    const topPadding = 10.0;
+    const bottomPadding = 8.0;
 
     final chartTop = topPadding;
     final chartBottom = size.height - bottomPadding;
     final chartHeight = chartBottom - chartTop;
+    final chartWidth = size.width - leftPadding - rightPadding;
 
-    final points = <Offset>[];
+    final maximumValue = values.fold<int>(
+      0,
+      (current, value) => math.max(current, value).toInt(),
+    );
+    final maxY = math.max(
+      1000.0,
+      ((maximumValue * 1.18) / 1000).ceil() * 1000.0,
+    ).toDouble();
 
-    for (int i = 0; i < values.length; i++)
-    {
-      final x = size.width * i / (values.length - 1);
-      final y = chartBottom - values[i] * chartHeight;
-      points.add(Offset(x, y));
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.055)
+      ..strokeWidth = 1;
+    for (int i = 1; i <= 3; i++) {
+      final y = chartTop + chartHeight * i / 4;
+      canvas.drawLine(
+        Offset(leftPadding, y),
+        Offset(size.width - rightPadding, y),
+        gridPaint,
+      );
     }
 
-    // Grid behind the data.
-    _drawGrid(canvas, size, chartTop, chartBottom);
+    // Every calendar day has a value. Missing records are zero, so the line
+    // remains continuous and accurately touches the baseline on inactive days.
+    final points = List<Offset>.generate(values.length, (index) {
+      final x = leftPadding + chartWidth * index / math.max(1, values.length - 1);
+      final normalized = (values[index] / maxY).clamp(0.0, 1.0).toDouble();
+      final y = chartBottom - normalized * chartHeight;
+      return Offset(x, y);
+    });
 
     final linePath = _createSmoothPath(points);
-
-    // Gradient area under the curve.
     final areaPath = Path.from(linePath)
-      ..lineTo(size.width, chartBottom)
-      ..lineTo(0, chartBottom)
+      ..lineTo(points.last.dx, chartBottom)
+      ..lineTo(points.first.dx, chartBottom)
       ..close();
 
     final fillPaint = Paint()
@@ -2916,13 +3158,8 @@ class _WeeklyChartPainter extends CustomPainter
           Color(0x003CD9A2),
         ],
         stops: [0.0, 0.52, 1.0],
-      ).createShader(
-        Rect.fromLTWH(0, 0, size.width, size.height),
-      );
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
 
-    canvas.drawPath(areaPath, fillPaint);
-
-    // Restrained line shadow.
     final shadowPaint = Paint()
       ..color = _HomeColors.mint.withValues(alpha: 0.13)
       ..style = PaintingStyle.stroke
@@ -2930,9 +3167,6 @@ class _WeeklyChartPainter extends CustomPainter
       ..strokeCap = StrokeCap.round
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
 
-    canvas.drawPath(linePath, shadowPaint);
-
-    // Main curve.
     final linePaint = Paint()
       ..shader = const LinearGradient(
         begin: Alignment.centerLeft,
@@ -2942,40 +3176,51 @@ class _WeeklyChartPainter extends CustomPainter
           Color(0xFF83EBC0),
           Color(0xFF51DCA7),
         ],
-      ).createShader(
-        Rect.fromLTWH(0, 0, size.width, size.height),
-      )
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.5
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 
+    canvas.drawPath(areaPath, fillPaint);
+    canvas.drawPath(linePath, shadowPaint);
     canvas.drawPath(linePath, linePaint);
 
-    // Point markers.
-    for (int i = 0; i < points.length; i++)
-    {
-      final point = points[i];
-      final isLast = i == points.length - 1;
+    if (selectedIndex >= 0 && selectedIndex < points.length) {
+      final selectedPoint = points[selectedIndex];
+      final guidePaint = Paint()
+        ..color = _HomeColors.mint.withValues(alpha: 0.22)
+        ..strokeWidth = 1;
+      canvas.drawLine(
+        Offset(selectedPoint.dx, chartTop),
+        Offset(selectedPoint.dx, chartBottom),
+        guidePaint,
+      );
+    }
 
-      if (isLast)
-      {
+    for (int i = 0; i < points.length; i++) {
+      final point = points[i];
+      final isSelected = i == selectedIndex;
+      if (isSelected) {
         canvas.drawCircle(
           point,
-          6.5,
-          Paint()..color = _HomeColors.mint.withValues(alpha: 0.16),
+          8,
+          Paint()..color = _HomeColors.mint.withValues(alpha: 0.17),
         );
         canvas.drawCircle(
           point,
-          3.0,
+          4,
           Paint()..color = _HomeColors.mintBright,
         );
-      }
-      else
-      {
         canvas.drawCircle(
           point,
-          3.0,
+          2,
+          Paint()..color = _HomeColors.surface,
+        );
+      } else {
+        canvas.drawCircle(
+          point,
+          3,
           Paint()..color = _HomeColors.surface,
         );
         canvas.drawCircle(
@@ -2988,5 +3233,14 @@ class _WeeklyChartPainter extends CustomPainter
   }
 
   @override
-  bool shouldRepaint(covariant _WeeklyChartPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _WeeklyChartPainter oldDelegate) {
+    if (oldDelegate.selectedIndex != selectedIndex ||
+        oldDelegate.values.length != values.length) {
+      return true;
+    }
+    for (int i = 0; i < values.length; i++) {
+      if (oldDelegate.values[i] != values[i]) return true;
+    }
+    return false;
+  }
 }
