@@ -11,7 +11,7 @@ class LocalDatabase {
   static final instance = LocalDatabase._();
   static const name = 'ludostep-local.db';
   static const _keyName = 'ludostep.local.database.key.v1';
-  static const _version = 3;
+  static const _version = 4;
   final _storage = FlutterSecureStorage();
   Future<Database>? _opening;
 
@@ -50,6 +50,7 @@ class LocalDatabase {
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion == 1) await _createResourceState(db);
         if (oldVersion < 3) await migrateToV3(db);
+        if (oldVersion < 4) await migrateToV4(db);
       },
     );
     try {
@@ -79,6 +80,7 @@ class LocalDatabase {
     await db.execute('CREATE INDEX idx_daily_steps_sync_status '
         'ON local_daily_steps(user_id, sync_status)');
     await _createResourceState(db, linked: true);
+    await migrateToV4(db);
   }
 
   static Future<void> _createResourceState(DatabaseExecutor db, {bool linked = false}) async {
@@ -142,6 +144,24 @@ class LocalDatabase {
     }
   }
 
+  // Freeze legacy totals: their original ownership cannot be reconstructed.
+  static Future<void> migrateToV4(DatabaseExecutor db) async {
+    await db.execute('ALTER TABLE local_daily_steps ADD COLUMN legacy_step_count '
+        'INTEGER NOT NULL DEFAULT 0 CHECK(legacy_step_count >= 0)');
+    await db.execute('UPDATE local_daily_steps SET legacy_step_count = step_count');
+    await db.execute("""CREATE TABLE local_step_tracking_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      CHECK(ended_at IS NULL OR ended_at >= started_at)
+    )""");
+    await db.execute('CREATE UNIQUE INDEX idx_one_active_step_session '
+        'ON local_step_tracking_sessions((1)) WHERE ended_at IS NULL');
+    await db.execute('CREATE INDEX idx_step_session_user_time '
+        'ON local_step_tracking_sessions(user_id, started_at)');
+  }
+
   /// Copy the old development database before removing its plaintext files.
   /// Re-running after an interruption does not overwrite existing records.
   Future<void> _importLegacy(Database db, String path) async {
@@ -155,6 +175,7 @@ class LocalDatabase {
           await txn.insert('local_daily_steps', {
             ...row,
             'created_at': row['updated_at'],
+            'legacy_step_count': row['step_count'],
             'sync_status': 'PENDING',
           }, conflictAlgorithm: ConflictAlgorithm.ignore);
         }

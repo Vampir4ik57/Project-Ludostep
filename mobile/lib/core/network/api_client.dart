@@ -105,6 +105,11 @@ class ApiClient {
     final user = LudoUser.fromJson(jsonDecode(row!['profile_json'] as String) as Map<String, dynamic>);
     if (user.id <= 0) return null;
     if (user.id != id || await _secureStorage.read(key: _userIdKey) != '$id' || epoch != _sessionEpoch) return null;
+    await _writeSessionStorage(() async {
+      _checkEpoch(epoch);
+      await _profileCache.setStepOwner(id, DateTime.now());
+    });
+    if (epoch != _sessionEpoch) return null;
     currentUser = user;
     connection = state;
     _currentAvatarBytes = row['avatar'] as Uint8List?;
@@ -195,10 +200,10 @@ class ApiClient {
 
     if (epoch != _sessionEpoch) throw const ApiException('Сессия изменена.');
     final user = LudoUser.fromJson(userJson);
-    currentUser = user;
     await _saveAuthenticatedSession(user, epoch);
     await _cacheUser(user);
     _checkEpoch(epoch);
+    currentUser = user;
     connection = SessionConnection.online;
     return user;
   }
@@ -225,7 +230,12 @@ class ApiClient {
     final savedCookie = await _secureStorage.read(key: _sessionCookieKey);
     final userId = int.tryParse(await _secureStorage.read(key: _userIdKey) ?? '');
     if (epoch != _sessionEpoch) return null;
-    if (userId == null || userId <= 0) return null;
+    if (userId == null || userId <= 0) {
+      await _writeSessionStorage(() async {
+        if (epoch == _sessionEpoch) await _profileCache.setStepOwner(null, DateTime.now());
+      });
+      return null;
+    }
     if (savedCookie == null || savedCookie.isEmpty) {
       return allowOffline ? _cachedSession(userId, SessionConnection.expired, epoch) : null;
     }
@@ -262,6 +272,11 @@ class ApiClient {
         _currentAvatarUserId = null;
         _currentAvatarLoaded = false;
       }
+      if (epoch != _sessionEpoch) return null;
+      await _writeSessionStorage(() async {
+        _checkEpoch(epoch);
+        await _profileCache.setStepOwner(userId, DateTime.now());
+      });
       if (epoch != _sessionEpoch) return null;
       currentUser = user;
       connection = SessionConnection.online;
@@ -352,6 +367,7 @@ class ApiClient {
 
   /// Удаляет локальные данные авторизации.
   Future<void> clearSession() async {
+    final boundary = DateTime.now();
     final epoch = ++_sessionEpoch;
     _restoring = null;
     _reauthenticating = false;
@@ -365,8 +381,13 @@ class ApiClient {
     _csrfToken = null;
     await _writeSessionStorage(() async {
       if (epoch != _sessionEpoch) return;
-      await _secureStorage.delete(key: _userIdKey);
-      await _secureStorage.delete(key: _sessionCookieKey);
+      try {
+        await _profileCache.setStepOwner(null, boundary);
+      } finally {
+        // A database error must not leave the local login accessible.
+        await _secureStorage.delete(key: _userIdKey);
+        await _secureStorage.delete(key: _sessionCookieKey);
+      }
     });
   }
 
@@ -374,6 +395,7 @@ class ApiClient {
   Future<void> logout() async {
     // Revoke local access and stop background ownership even if logout HTTP fails.
     final canContact = connection == SessionConnection.online;
+    final boundary = DateTime.now();
     final epoch = ++_sessionEpoch;
     _restoring = null;
     _reauthenticating = false;
@@ -382,7 +404,13 @@ class ApiClient {
     connection = SessionConnection.expired;
     try {
       await _writeSessionStorage(() async {
-        if (epoch == _sessionEpoch) await _secureStorage.delete(key: _userIdKey);
+        if (epoch == _sessionEpoch) {
+          try {
+            await _profileCache.setStepOwner(null, boundary);
+          } finally {
+            await _secureStorage.delete(key: _userIdKey);
+          }
+        }
       });
       _checkEpoch(epoch);
       if (!canContact) throw const ApiException('Серверная сессия не подтверждена.');
@@ -1010,6 +1038,8 @@ class ApiClient {
     await _writeSessionStorage(() async {
       _checkEpoch(epoch);
       await _secureStorage.write(key: _sessionCookieKey, value: sessionId);
+      _checkEpoch(epoch);
+      await _profileCache.setStepOwner(user.id, DateTime.now());
       _checkEpoch(epoch);
       await _secureStorage.write(key: _userIdKey, value: user.id.toString());
     });

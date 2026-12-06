@@ -18,6 +18,7 @@ import '../../step_tracking/services/step_sync_service.dart';
 import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
+import '../../step_tracking/repositories/step_attribution_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
 import '../../inventory/screens/inventory_screen.dart';
@@ -3503,8 +3504,8 @@ class _ForegroundStepRepository extends StepRepository {
   final bool Function(int) isCurrent;
 
   @override
-  Future<DailySteps> save(DailySteps day) async {
+  Future<DailySteps> save(DailySteps day, {StepReadScope? scope}) async {
     if (!isCurrent(day.userId)) throw StateError('Step collection session changed');
-    return super.save(day);
+    return super.save(day, scope: scope);
   }
 }

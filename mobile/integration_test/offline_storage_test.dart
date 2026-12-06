@@ -59,7 +59,7 @@ void main() {
   });
 
   Future<Database> fresh() async => db = await openDatabase(path, password: _password,
-    version: 3, singleInstance: false, onConfigure: _configure,
+    version: 4, singleInstance: false, onConfigure: _configure,
     onCreate: (db, _) => LocalDatabase.createSchema(db));
 
   testWidgets('SQLCipher v2 to v3 preserves all rows, ACKs and resource generations', (_) async {
@@ -90,7 +90,31 @@ void main() {
     expect(await migrated.rawQuery('PRAGMA foreign_key_list(local_resource_state)'), isNotEmpty);
   });
 
-  testWidgets('fresh v3 enforces ownership and RESTRICT for all child tables', (_) async {
+  testWidgets('SQLCipher v3 to v4 freezes legacy counts and preserves ACKs and balance', (_) async {
+    db = await openDatabase(path, password: _password, version: 3,
+      singleInstance: false, onConfigure: _configure, onCreate: (db, _) async {
+        await _createV2(db);
+        await LocalDatabase.migrateToV3(db);
+      });
+    final old = db!;
+    await LocalDatabase.ensureUser(old, 101);
+    await old.insert('local_daily_steps', _step(101));
+    final resource = {'user_id': 101, 'snapshot': '{"balance":85}', 'generation': 7, 'clean_generation': 6};
+    await old.insert('local_resource_state', resource);
+    await old.close(); db = null;
+    db = await openDatabase(path, password: _password, version: 4,
+      singleInstance: false, onConfigure: _configure,
+      onUpgrade: (db, _, __) => LocalDatabase.migrateToV4(db));
+    final migrated = db!;
+    expect(await migrated.getVersion(), 4);
+    expect((await migrated.query('local_daily_steps')).single,
+      {..._step(101), 'legacy_step_count': 8550});
+    expect((await migrated.query('local_resource_state')).single, resource);
+    expect(await migrated.query('local_step_tracking_sessions'), isEmpty);
+    expect(await migrated.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
+  testWidgets('fresh v4 enforces ownership and RESTRICT for all child tables', (_) async {
     final d = await fresh();
     await expectLater(d.insert('local_daily_steps', _step(101)), throwsA(isA<DatabaseException>()));
     await expectLater(d.insert('local_resource_state', {'user_id': 101}), throwsA(isA<DatabaseException>()));

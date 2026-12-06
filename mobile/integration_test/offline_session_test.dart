@@ -51,7 +51,7 @@ void main() {
     path = '${await getDatabasesPath()}/ludostep-offline-session-test-$unique.db';
     prefix = 'ludostep.test.offline.$unique';
     db = await openDatabase(path, password: 'isolated-offline-session-test-key',
-      singleInstance: false, version: 3,
+      singleInstance: false, version: 4,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) => LocalDatabase.createSchema(db));
     cache = LocalProfileCache(openDatabase: () async => db);
@@ -70,13 +70,14 @@ void main() {
         response.write(jsonEncode({'token': 'csrf', 'headerName': 'X-CSRF-TOKEN'}));
       } else if (path == '/api/users/login' && request.method == 'POST') {
         final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
-        if (body['email'] != _profile['email'] || body['password'] != 'correct' ||
+        if (![_profile['email'], 'b@example.test'].contains(body['email']) || body['password'] != 'correct' ||
             request.headers.value('X-CSRF-TOKEN') != 'csrf') {
           response.statusCode = 401;
         } else {
           protectedStatus = 200;
           response.cookies.add(Cookie('JSESSIONID', 'renewed'));
-          response.write(jsonEncode(_profile));
+          response.write(jsonEncode(body['email'] == 'b@example.test'
+              ? {..._profile, 'id': _other, 'email': 'b@example.test'} : _profile));
         }
       } else if (path == '/api/users/$_user' || path == '/api/users/$_user/parameters') {
         final authenticated = request.cookies.any((c) => c.name == 'JSESSIONID' &&
@@ -160,6 +161,8 @@ void main() {
     expect(client.connection, SessionConnection.expired);
     expect(await _storage.read(key: '$prefix.user_id'), '$_user');
     expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
+    final originalPeriod = (await db.query('local_step_tracking_sessions')).single;
+    expect(originalPeriod['ended_at'], isNull);
     await expectLater(client.reauthenticate(userId: _user, password: 'wrong'), throwsA(isA<ApiException>()));
     expect(client.currentUser?.id, _user);
     expect(client.connection, SessionConnection.expired);
@@ -173,6 +176,7 @@ void main() {
     await client.reauthenticate(userId: _user, password: 'correct');
     expect(client.connection, SessionConnection.online);
     expect(await _storage.read(key: '$prefix.jsessionid'), 'renewed');
+    expect(await db.query('local_step_tracking_sessions'), [originalPeriod]);
   });
 
   testWidgets('explicit offline logout revokes access without deleting local profile', (_) async {
@@ -184,6 +188,7 @@ void main() {
     expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
     expect((await cache.read(_user))?['profile_completed'], 1);
     expect(await newClient().restoreSession(), isNull);
+    expect((await db.query('local_step_tracking_sessions')).single['ended_at'], isNotNull);
   });
 
   testWidgets('404 invalidates local access but leaves existing encrypted rows intact', (_) async {
@@ -193,4 +198,21 @@ void main() {
     expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
     expect((await cache.read(_user))?['profile_completed'], 1);
   });
+  testWidgets('a second successful login closes the first ownership period', (_) async {
+    network = true;
+    await client.login(identifier: 'a@example.test', password: 'correct');
+    final first = (await db.query('local_step_tracking_sessions')).single;
+    expect(first['user_id'], _user);
+    expect(first['ended_at'], isNull);
+    await client.login(identifier: 'b@example.test', password: 'correct');
+    final periods = await db.query('local_step_tracking_sessions', orderBy: 'id');
+    expect(periods.length, 2);
+    expect(periods.first['id'], first['id']);
+    expect(periods.first['ended_at'], isNotNull);
+    expect(periods.last['user_id'], _other);
+    expect(periods.last['ended_at'], isNull);
+    expect(periods.first['ended_at'] as int, lessThanOrEqualTo(periods.last['started_at'] as int));
+    expect(await _storage.read(key: '$prefix.user_id'), '$_other');
+  });
+
 }

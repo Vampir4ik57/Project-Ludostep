@@ -6,6 +6,7 @@ import 'package:workmanager/workmanager.dart';
 
 import '../models/daily_steps.dart';
 import '../repositories/step_repository.dart';
+import '../repositories/step_attribution_repository.dart';
 import '../sources/health_connect_step_source.dart';
 import 'health_client.dart';
 import 'step_tracking_service.dart';
@@ -71,11 +72,11 @@ class _SessionStepRepository extends StepRepository {
   final int userId;
 
   @override
-  Future<DailySteps> save(DailySteps day) async {
+  Future<DailySteps> save(DailySteps day, {StepReadScope? scope}) async {
     if (day.userId != userId || !await _ownsSession(userId)) {
       throw StateError('Step collection session changed');
     }
-    return super.save(day);
+    return super.save(day, scope: scope);
   }
 }
 

@@ -3,20 +3,22 @@ import 'package:mobile/features/step_tracking/models/daily_steps.dart';
 import 'package:mobile/features/step_tracking/services/background_step_service.dart';
 import 'package:mobile/features/step_tracking/services/step_tracking_service.dart';
 
-import 'step_tracking_service_test.dart' show FakeSource, MemoryRepository;
+import 'step_tracking_service_test.dart' show FakeSource, MemoryRepository, MemoryAttribution;
 
 void main() {
   final now = DateTime(2026, 12, 4, 12);
   late FakeSource source;
   late MemoryRepository repo;
   late StepTrackingService service;
+  late MemoryAttribution attribution;
   late bool ownsSession;
   late bool allowed;
 
   setUp(() {
     source = FakeSource();
     repo = MemoryRepository();
-    service = StepTrackingService(source, repo);
+    attribution = MemoryAttribution()..periods.add((1, DateTime(2026, 12, 4), null));
+    service = StepTrackingService(source, repo, attribution: attribution);
     ownsSession = true;
     allowed = true;
   });
@@ -60,6 +62,7 @@ void main() {
   });
 
   test('Missed days and partial old day are refreshed', () async {
+    attribution.periods..clear()..add((1, DateTime(2026, 12, 1), null));
     await repo.save(DailySteps(userId: 1, date: '2026-12-01', count: 10,
       updatedAt: DateTime(2026, 12, 1, 13), source: 'health_connect'));
     source.counts['2026-12-01'] = 300;
@@ -71,6 +74,7 @@ void main() {
   });
 
   test('Unavailable historical data requests retry but saves today', () async {
+    attribution.periods..clear()..add((1, DateTime(2026, 12, 2), null));
     await repo.save(DailySteps(userId: 1, date: '2026-12-02', count: 10,
       updatedAt: DateTime(2026, 12, 3), source: 'health_connect'));
     source.counts['2026-12-03'] = null;

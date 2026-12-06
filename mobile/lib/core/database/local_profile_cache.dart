@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
 import 'local_database.dart';
+import '../../features/step_tracking/repositories/step_attribution_repository.dart';
 
 class LocalProfileCache {
   LocalProfileCache({Future<Database> Function()? openDatabase})
@@ -12,6 +13,9 @@ class LocalProfileCache {
   final Future<Database> Function() _openDatabase;
   static final instance = LocalProfileCache();
   static const table = 'local_user_profile';
+
+  Future<void> setStepOwner(int? userId, DateTime at) =>
+      StepAttributionRepository(openDatabase: _openDatabase).setOwner(userId, at);
 
   Future<Map<String, Object?>?> read(int userId) async {
     final db = await _openDatabase();
