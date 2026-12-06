@@ -35,10 +35,8 @@ class MemoryRepository implements StepRepository {
   Future<DailySteps?> getDay(int userId, String date) async => rows[(userId, date)];
   @override
   Future<List<DailySteps>> getAllDays(int userId) async {
-    final days = rows.values
-        .where((day) => day.userId == userId)
-        .toList();
-    days.sort((a, b) => a.date.compareTo(b.date));
+    final days = rows.values.where((day) => day.userId == userId).toList()
+      ..sort((a, b) => a.date.compareTo(b.date));
     return days;
   }
   @override

@@ -11,8 +11,6 @@ class StepRepository {
     return rows.isEmpty ? null : DailySteps.fromMap(rows.first);
   }
 
-  /// Returns the saved daily totals for one account, ordered chronologically.
-  /// Used to calculate weekly challenges and the long-term expedition route.
   Future<List<DailySteps>> getAllDays(int userId) async {
     final db = await LocalDatabase.instance.database;
     final rows = await db.query(
