@@ -78,7 +78,7 @@ class StepSyncService {
 class StepSyncCoordinator {
   StepSyncCoordinator(this.run, {DateTime Function()? clock})
       : clock = clock ?? DateTime.now;
-  static const interval = Duration(hours: 3);
+  static const interval = Duration(minutes: 15);
   static const retryInterval = Duration(minutes: 5);
   final Future<bool> Function(int) run;
   final DateTime Function() clock;
@@ -112,6 +112,14 @@ class StepSyncCoordinator {
     final task = _attempt(userId);
     _running = task;
     try { await task; } finally { _running = null; }
+  }
+
+  /// A deliberate UI refresh waits for any current batch and immediately
+  /// handles a request made during that batch, without changing regular tick.
+  Future<void> finishRequested(int userId) async {
+    final running = _running;
+    if (running != null) await running;
+    await tick(userId);
   }
 
   Future<void> _attempt(int userId) async {

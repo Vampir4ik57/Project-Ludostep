@@ -21,6 +21,7 @@ import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
 import '../../inventory/screens/inventory_screen.dart';
+import '../../resources/repositories/resource_cache.dart';
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -78,10 +79,14 @@ class _HomeScreenState extends State<HomeScreen>
   StreamSubscription<List<ConnectivityResult>>? _networkSubscription;
   int _networkRevision = 0;
   bool _networkActive = true;
-  final _stepSync = StepSyncCoordinator(StepSyncRuntime.run);
+  late final _stepSync = StepSyncCoordinator(_syncStepsAndResources);
+  bool _forceBalanceRefresh = true;
+  bool _reconnectOnly = false;
+  int? _resourceBalance;
+  int _resourceReadRevision = 0;
+  Future<void>? _stepRefresh;
   bool _syncScheduled = false;
   bool _schedulingSync = false;
-  bool _refreshingSteps = false;
   bool _backgroundScheduled = false;
   bool _backgroundChecked = false;
   bool _configuringBackground = false;
@@ -134,7 +139,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted || _isLoggingOut || !_networkActive) return;
     final online = results.any((r) => r != ConnectivityResult.none);
     if (_stepSync.networkChanged(online)) {
-      unawaited(_loadSteps());
+      _reconnectOnly = true;
+      unawaited(_finishStepRefresh());
     }
   }
 
@@ -151,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen>
     } catch (error) {
       debugPrint('LudoStep connectivity: ${error.runtimeType}');
     }
-    if (mounted && !_isLoggingOut && _networkActive) await _loadSteps();
+    if (mounted && !_isLoggingOut && _networkActive) await _finishStepRefresh();
   }
 
   void _stopNetworkListener() {
@@ -192,6 +198,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (state == AppLifecycleState.resumed && !_isLoggingOut)
     {
       _networkActive = true;
+      _forceBalanceRefresh = true;
       _stepSync.requestSoon();
       // Do not reset background collection flags on every foreground return.
       // The background task is already registered for this account; enabling
@@ -269,14 +276,54 @@ class _HomeScreenState extends State<HomeScreen>
   // HEALTH CONNECT
   // ==========================================
 
-  Future<void> _loadSteps() async {
-    if (!mounted || _refreshingSteps || _isLoggingOut) return;
+  Future<void> _loadSteps() {
+    if (!mounted || _isLoggingOut) return Future<void>.value();
+    return _stepRefresh ??= _loadStepsOnce().whenComplete(() {
+      _stepRefresh = null;
+    });
+  }
+
+  Future<void> _finishStepRefresh() async {
+    await _loadSteps();
+    final userId = ApiClient.instance.currentUser?.id;
+    if (mounted && !_isLoggingOut && _networkActive && userId != null) {
+      await _stepSync.finishRequested(userId);
+    }
+  }
+
+  Future<bool> _syncStepsAndResources(int userId) async {
+    // A scheduled foreground tick refreshes the balance even without new
+    // steps (another device may have spent resources). Reconnect alone
+    // performs no HTTP when neither steps nor cached balance need a retry.
+    final force = _forceBalanceRefresh || !_reconnectOnly;
+    _forceBalanceRefresh = false;
+    _reconnectOnly = false;
+    final ok = await StepSyncRuntime.run(userId, refreshBalance: force);
+    if (!ok && force) _forceBalanceRefresh = true;
+    await _refreshDisplayedResource(userId);
+    return ok;
+  }
+
+  Future<void> _refreshDisplayedResource(int userId) async {
+    final revision = ++_resourceReadRevision;
+    try {
+      final balance = await ResourceCache.instance.displayBalance(userId);
+      if (mounted && !_isLoggingOut && revision == _resourceReadRevision &&
+          ApiClient.instance.currentUser?.id == userId && balance != _resourceBalance) {
+        setState(() => _resourceBalance = balance);
+      }
+    } catch (error) {
+      debugPrint('LudoStep resources cache: ${error.runtimeType}');
+    }
+  }
+
+  Future<void> _loadStepsOnce() async {
+    if (!mounted || _isLoggingOut) return;
     final userId = ApiClient.instance.currentUser?.id;
     if (userId == null) {
       setState(() { _isLoadingSteps = false; _stepsError = 'Нет пользователя'; });
       return;
     }
-    _refreshingSteps = true;
     final now = DateTime.now();
     bool isCurrent() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId &&
         DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
@@ -288,6 +335,7 @@ class _HomeScreenState extends State<HomeScreen>
         _isLoadingSteps = cached == null;
       });
       unawaited(_loadWeeklyHistory(userId));
+      unawaited(_refreshDisplayedResource(userId));
       final day = await _stepService.refreshToday(userId, now);
       if (!isCurrent()) return;
       setState(() { _stepsToday = day.count; _stepsError = null; });
@@ -311,11 +359,13 @@ class _HomeScreenState extends State<HomeScreen>
         setState(() { _stepsError = 'Данные не обновлены'; });
       }
     } finally {
-      _refreshingSteps = false;
       if (mounted) setState(() { _isLoadingSteps = false; });
       if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
-        if (_networkActive) unawaited(_stepSync.tick(userId));
-        if (!_syncScheduled && !_schedulingSync) {
+        await _refreshDisplayedResource(userId);
+        if (mounted && !_isLoggingOut && _networkActive) {
+          unawaited(_stepSync.tick(userId));
+        }
+        if (mounted && !_isLoggingOut && !_syncScheduled && !_schedulingSync) {
           unawaited(_scheduleStepSync(userId));
         }
       }
@@ -808,11 +858,17 @@ class _HomeScreenState extends State<HomeScreen>
 
   void _selectTab(int index)
   {
+    final enteringWheel = index == 1 && _selectedIndex != 1;
     setState(()
     {
       _selectedIndex = index;
     });
 
+    if (enteringWheel) {
+      _forceBalanceRefresh = true;
+      _stepSync.requestSoon();
+      unawaited(_finishStepRefresh());
+    }
     if (index == 2)
     {
       _loadSteps();
@@ -1437,6 +1493,7 @@ class _HomeScreenState extends State<HomeScreen>
               expandedCircleSize: expandedCircle,
               collapsedCircleSize: collapsedCircle,
               steps: _stepsToday,
+              resourceBalance: _resourceBalance == null ? null : _formatNumber(_resourceBalance!),
               dailyGoal: _dailyGoal,
               isLoading: _isLoadingSteps,
               date: _getTodayDate(),
@@ -1614,6 +1671,7 @@ class _HomeScreenState extends State<HomeScreen>
     required IconData icon,
     required String title,
     required String description,
+    bool showResourceBalance = false,
   })
   {
     return Center(
@@ -1622,6 +1680,10 @@ class _HomeScreenState extends State<HomeScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (showResourceBalance) ...[
+              _ResourceBalanceBadge(value: _resourceBalance == null ? null : _formatNumber(_resourceBalance!)),
+              const SizedBox(height: 18),
+            ],
             Icon(
               icon,
               color: _HomeColors.mint,
@@ -1686,6 +1748,7 @@ class _HomeScreenState extends State<HomeScreen>
         page = _buildPlaceholderPage(
           icon: Icons.casino_outlined,
           title: 'Колесо приключений',
+          showResourceBalance: true,
           description: 'Здесь можно будет тратить игровые '
               'ресурсы и получать награды.',
         );
@@ -2363,11 +2426,39 @@ class _HomeCirclePauseScrollPhysics extends ClampingScrollPhysics {
 // COLLAPSING HEADER
 // ==============================================
 
+class _ResourceBalanceBadge extends StatelessWidget {
+  const _ResourceBalanceBadge({required this.value});
+  final String? value;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+    decoration: BoxDecoration(
+      color: _HomeColors.surfaceLight,
+      border: Border.all(color: _HomeColors.border),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.monetization_on_rounded, color: _HomeColors.amber, size: 18),
+          const SizedBox(width: 6),
+          Text(value ?? '…', style: const TextStyle(
+            color: _HomeColors.text, fontSize: 14, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    ),
+  );
+}
+
 class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
 {
   final double expandedCircleSize;
   final double collapsedCircleSize;
   final int steps;
+  final String? resourceBalance;
   final int dailyGoal;
   final bool isLoading;
   final String date;
@@ -2382,6 +2473,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
     required this.expandedCircleSize,
     required this.collapsedCircleSize,
     required this.steps,
+    required this.resourceBalance,
     required this.dailyGoal,
     required this.isLoading,
     required this.date,
@@ -2432,6 +2524,12 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
                     icon: const _InventoryIcon(),
                     onPressed: onInventoryPressed,
                   ),
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: _ResourceBalanceBadge(value: resourceBalance),
+                    ),
+                  ),
                   _HeaderButton(
                     icon: const _ProfileIcon(),
                     onPressed: onProfilePressed,
@@ -2465,6 +2563,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
     return oldDelegate.expandedCircleSize != expandedCircleSize ||
         oldDelegate.collapsedCircleSize != collapsedCircleSize ||
         oldDelegate.steps != steps ||
+        oldDelegate.resourceBalance != resourceBalance ||
         oldDelegate.dailyGoal != dailyGoal ||
         oldDelegate.isLoading != isLoading ||
         oldDelegate.date != date ||

@@ -144,12 +144,12 @@ void main() {
     expect(await b, isTrue);
     expect(sent.length, 1);
   });
-  test('foreground cadence: immediate, 3 hours, resume, logout', () async {
+  test('foreground cadence: immediate, 15 minutes, resume, logout', () async {
     var time = now;
     var calls = 0;
     final c = StepSyncCoordinator((_) async { calls++; return true; }, clock: () => time);
     await c.tick(1);
-    time = time.add(const Duration(hours: 2, minutes: 59));
+    time = time.add(const Duration(minutes: 14));
     await c.tick(1); expect(calls, 1);
     time = time.add(const Duration(minutes: 1));
     await c.tick(1); expect(calls, 2);
@@ -215,6 +215,21 @@ void main() {
     gate.complete(false);
     await first;
     await c.tick(1);
+    expect(calls, 2);
+  });
+  test('explicit wheel refresh waits for current sync and then runs immediately', () async {
+    final gate = Completer<bool>();
+    var calls = 0;
+    final c = StepSyncCoordinator((_) async {
+      calls++;
+      return calls == 1 ? await gate.future : true;
+    });
+    final first = c.tick(1);
+    c.requestSoon();
+    final wheel = c.finishRequested(1);
+    gate.complete(true);
+    await first;
+    await wheel;
     expect(calls, 2);
   });
   test('stopped coordinator ignores network recovery', () async {

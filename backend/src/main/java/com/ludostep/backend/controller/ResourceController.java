@@ -14,10 +14,20 @@ public class ResourceController {
 
     @GetMapping
     public ResourceService.Balance balance(@PathVariable("userId") long userId, Authentication auth) {
+        checkOwner(userId, auth);
+        return resources.balance(userId);
+    }
+
+    @GetMapping("/snapshot")
+    public ResourceService.Snapshot snapshot(@PathVariable("userId") long userId, Authentication auth) {
+        checkOwner(userId, auth);
+        return resources.snapshot(userId);
+    }
+
+    private void checkOwner(long userId, Authentication auth) {
         if (auth == null || !auth.isAuthenticated() || userId <= 0
                 || !Long.toString(userId).equals(auth.getName())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied");
         }
-        return resources.balance(userId);
     }
 }

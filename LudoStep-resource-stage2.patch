@@ -1,0 +1,1452 @@
+diff --git a/README_RESOURCES.md b/README_RESOURCES.md
+new file mode 100644
+index 0000000..3d6dc01
+--- /dev/null
++++ b/README_RESOURCES.md
+@@ -0,0 +1,71 @@
++# LudoStep — игровой ресурс (этап 2)
++
++База изменений: `Project-Ludostep-main(4).zip` + `LudoStep-resource-stage1.zip`.
++Инвентарь, каталог бонусов, заморозка, правила игрового часового пояса и срок сессии не меняются.
++
++## Установка
++
++Из корня репозитория проверить и применить `LudoStep-resource-stage2.patch`:
++
++```powershell
++git apply --check --ignore-space-change .\LudoStep-resource-stage2.patch
++if ($LASTEXITCODE -eq 0) { git apply --ignore-space-change .\LudoStep-resource-stage2.patch }
++```
++
++Сделать резервную копию БД. После уже применённой V4 запустить V5 на обеих базах:
++
++```powershell
++$psql = 'C:\Program Files\PostgreSQL\17\bin\psql.exe'
++& $psql -U postgres -d ludostep -v ON_ERROR_STOP=1 -f database/migrations/V5__resource_snapshots_and_debits.sql
++& $psql -U postgres -d ludostep_test -v ON_ERROR_STOP=1 -f database/migrations/V5__resource_snapshots_and_debits.sql
++```
++
++Не выполнять полные `ludostep.sql` и `ludostep_test.sql` поверх существующих баз: они удаляют БД. V5 добавляет версию баланса и UUID операции списания; не удаляет данных. Устанавливать мобильную сборку поверх текущей: SQLCipher автоматически мигрирует v1 → v2, ключ и шаги сохраняются. Никаких новых Flutter-зависимостей.
++
++## Контракт
++
++- Старый `GET /api/users/{id}/resources` и PUT дневных шагов не изменены.
++- `GET /api/users/{id}/resources/snapshot`: согласованный одним SQL SELECT снимок `balance`, `earnTotal`, `spentTotal`, `stepsPerResource`, `version`, `days`.
++- В каждой записи `days`: `stepDate`, `stepCount`, `exchangeRate`, `multiplierHundredths`, `creditedResource`. Для старых шагов без начисления последние три поля null.
++- `version` растёт при записи начисления (включая подтверждение шагов без прироста ресурса) или списании. Любой будущий сервис, меняющий игровой баланс, должен использовать общий порядок блокировки и обновлять версию. Иначе мобильное приложение не сможет различать устаревшие снимки.
++- Сумма, показываемая пользователю: серверный баланс + сумма положительных разниц между дневным ожидаемым ресурсом и начисленным в *этом же снимке*. Не вычитать `synced_step_count` из свежих шагов: подтверждение шага может опережать обновление баланса. Для нового дня используется текущий курс, для уже рассчитанного — зафиксированный курс. Множитель пока 1.
++- SQLCipher хранит снимок на пользователя и счётчик поколений запросов. ACK шагов и пометка снимка устаревшим записываются атомарно. Старый снимок не заменяет новый; прерванная отправка или неудачный GET повторяются при следующей проверке.
++- Уже подтверждённые до этапа 1 шаги без начисления не конвертируются одним GET. Начисление произойдёт при повторном PUT соответствующего дня. Это сохраняет прежнюю политику без массового начисления истории. Новые шаги рассчитываются независимо по дням, остаток между ними не переносится.
++- Внутренний `ResourceService.spend(userId, cost, operationId)` проверяет доступный баланс, сериализует изменения на строке `resources`, записывает положительную сумму списания, тип `spend` и стабильный UUID. Повтор того же UUID и цены не списывает снова. Игровой сервис должен сам обеспечить однократность всей игровой операции и сохранить её результат в той же транзакции. Стоимость 0 не требует списания. Публичного произвольного POST для списания нет. Колесо остаётся заглушкой, вызов списания из колеса будет добавлен при его разработке.
++
++## Расписание и интерфейс
++
++| Событие | Поведение |
++|---|---|
++| Минутное чтение | Health Connect + пересчёт единого отображаемого баланса из кеша |
++| 15 мин в активном приложении | Отправка только неподтверждённых шагов и получение снимка |
++| 1 час в фоне | Отправка накопленных шагов/повтор грязного снимка, без HTTP при чистом кеше и пустой очереди |
++| Вход/возврат | Отправка очереди и актуальный снимок |
++| Вкладка колеса | Внеплановое чтение/отправка очереди и снимок; без повторного PUT подтверждённых шагов |
++| Восстановление сети | Только если есть неподтверждённые шаги или не обновлённый снимок |
++| Ошибка | Повтор в активном режиме через 5 минут |
++
++Периодическая задача WorkManager обновлена с v1 на v2, старая регистрация отменяется, чтение каждые 15 минут не меняется. Фоновый запуск приблизительный, не гарантируется точно к часу. 30-минутная сессия всё ещё может истечь до фоновой отправки. При первой установке без единого серверного снимка отображается `…`, после получения снимка — одно число, в том числе offline. Локальный кеш не даёт разрешения на расходование: решение о списании принимает сервер.
++
++## Проверки
++
++```powershell
++cd backend
++.\mvnw.cmd clean test
++cd ..\mobile
++flutter pub get
++flutter analyze
++flutter test
++flutter test integration_test/resource_storage_test.dart -d 61cdc3ca
++flutter test integration_test/step_sync_storage_test.dart -d 61cdc3ca
++```
++
++Проверить: рост локального баланса без сети, неизменность при подтверждении того же количества, дополнительную отправку при переходе на колесо до истечения 15 минут, отсутствие повторных PUT без новых шагов, перезапуск приложения, переход суток и разделение учётных записей. Сверить SQL:
++
++```sql
++SELECT user_id, amount, earn_total, spent_total, resource_version FROM resources;
++SELECT user_id, step_date, exchange_rate, multiplier, credited_resource FROM daily_resource_accruals ORDER BY step_date DESC;
++SELECT user_id, amount, transaction_type, step_date, operation_id, created_at FROM resource_transactions ORDER BY id DESC;
++```
++
++Сборки Java/Flutter, SQLCipher на Android и PostgreSQL нужно подтвердить в целевой среде. Существующий контракт отправки шагов принимает абсолютные итоги от авторизованного клиента, не подтверждает подлинность Health Connect криптографически; это не античит.
+diff --git a/README_STEP_SYNC.md b/README_STEP_SYNC.md
+index 0f5f2c8..d26c926 100644
+--- a/README_STEP_SYNC.md
++++ b/README_STEP_SYNC.md
+@@ -38,8 +38,8 @@ if ($LASTEXITCODE -eq 0) {
+ - `StepSyncService` посылает абсолютный дневной итог, не приращение. После подтверждения сохраняет статус SYNCED, подтвержденное сервером количество и время получения подтверждения на устройстве. Статус SYNCING намеренно не записывается перед запросом: при аварийной остановке исходная запись останется доступной для повторной отправки.
+ - `StepSyncTransport` читает существующий JSESSIONID и user ID из защищенного хранилища. На сервере проверяет владельца, получает CSRF-токен и отправляет PUT `/api/users/{userId}/daily-steps/{date}` с JSON `{"stepCount": 8500}`. Не меняет cookie интерактивного приложения, не хранит пароли, не следует перенаправлениям. При 403 обновляет CSRF один раз. Подтверждение должно содержать ту же дату и целое число шагов не меньше отправленного.
+ - `StepSyncRuntime` запускает пакет в основном или фоновом isolate. Одновременные запросы одной сессии в одном isolate объединяются; возможные повторные запросы между isolate безопасны за счет серверного UPSERT и транзакционного обновления локального подтверждения.
+-- Первое чтение на домашнем экране после авторизации/восстановления сессии запускает синхронизацию, возврат на экран из фона также инициирует проверку. В активном приложении проверка наступления срока синхронизации осуществляется существующим минутным таймером. После успеха — 3 часа, после ошибки — 5 минут; при возвращении из фона можно повторить сразу.
+-- Отдельная задача WorkManager `ludostep.steps.sync.v1.<userId>` запускается примерно раз в 3 часа при доступной сети. Она не требует разрешения Health Connect: отправляет накопленное. Задача сбора шагов остается отдельной (15 минут). При выходе из аккаунта обе задачи отменяются, новых отправок не инициируется. Уже отправленный запрос нельзя отозвать; сервер проверяет владельца и локальная база изолирует учетные записи.
++- Первое чтение на домашнем экране после авторизации/восстановления сессии запускает синхронизацию, возврат на экран из фона также инициирует проверку. В активном приложении проверка наступления срока синхронизации осуществляется существующим минутным таймером. После успеха — 15 минут, после ошибки — 5 минут; при возвращении из фона можно повторить сразу.
++- Отдельная задача WorkManager `ludostep.steps.sync.v2.<userId>` запускается примерно раз в час при доступной сети. Она не требует разрешения Health Connect: отправляет накопленное. Задача сбора шагов остается отдельной (15 минут). При выходе из аккаунта обе задачи отменяются, новых отправок не инициируется. Уже отправленный запрос нельзя отозвать; сервер проверяет владельца и локальная база изолирует учетные записи.
+ - При ошибке сети, просроченной сессии или невалидном ответе данные остаются локально. Новый итог, полученный в момент отправки старого, остается PENDING. Запоздалый сбой не отменяет уже подтвержденную запись.
+ 
+ ## Тесты
+@@ -96,10 +96,10 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+ & $adb -s 61cdc3ca logcat -s flutter
+ ```
+ 
+-Сверните приложение, оставьте сеть и действующую сессию, не применяйте Force Stop. WorkManager не гарантирует точный запуск через 3 часа. Фоновая отправка должна отразиться в логах и серверной таблице без повторного открытия экрана.
++Сверните приложение, оставьте сеть и действующую сессию, не применяйте Force Stop. WorkManager не гарантирует точный запуск через час. Фоновая отправка должна отразиться в логах и серверной таблице без повторного открытия экрана.
+ 
+ ## Важное ограничение действующей авторизации
+ 
+-В текущем backend `server.servlet.session.timeout=30m`. Если приложение не обращается к серверу 30 минут, JSESSIONID может стать недействительным раньше следующей трехчасовой синхронизации. Код сохраняет данные и повторит отправку при новом входе; он не пытается автоматически заново войти по паролю и не продлевает срок сессии. Реальная трехчасовая проверка без взаимодействия с приложением требует ранее запланированного изменения срока жизни сессии. Для быстрой ручной проверки используйте действующую сессию и возврат на домашний экран.
++В текущем backend `server.servlet.session.timeout=30m`. Если приложение не обращается к серверу 30 минут, JSESSIONID может стать недействительным раньше следующей часовой фоновой синхронизации. Код сохраняет данные и повторит отправку при новом входе; он не пытается автоматически заново войти по паролю и не продлевает срок сессии. Реальная часовая проверка без взаимодействия с приложением требует ранее запланированного изменения срока жизни сессии. Для быстрой ручной проверки используйте действующую сессию и возврат на домашний экран.
+ 
+ Правило сервера `GREATEST` сохранено: меньший итог не уменьшает статистику PostgreSQL. Отправка не импортирует серверную историю на телефон. Локальное поле `synced_at` — момент подтверждения на клиенте, поскольку текущий ответ API не содержит серверного времени. Эти решения не изменяют принятый контракт.
+diff --git a/backend/src/main/java/com/ludostep/backend/controller/ResourceController.java b/backend/src/main/java/com/ludostep/backend/controller/ResourceController.java
+index 8e5e3c4..18b6146 100644
+--- a/backend/src/main/java/com/ludostep/backend/controller/ResourceController.java
++++ b/backend/src/main/java/com/ludostep/backend/controller/ResourceController.java
+@@ -14,10 +14,20 @@ public class ResourceController {
+ 
+     @GetMapping
+     public ResourceService.Balance balance(@PathVariable("userId") long userId, Authentication auth) {
++        checkOwner(userId, auth);
++        return resources.balance(userId);
++    }
++
++    @GetMapping("/snapshot")
++    public ResourceService.Snapshot snapshot(@PathVariable("userId") long userId, Authentication auth) {
++        checkOwner(userId, auth);
++        return resources.snapshot(userId);
++    }
++
++    private void checkOwner(long userId, Authentication auth) {
+         if (auth == null || !auth.isAuthenticated() || userId <= 0
+                 || !Long.toString(userId).equals(auth.getName())) {
+             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied");
+         }
+-        return resources.balance(userId);
+     }
+ }
+diff --git a/backend/src/main/java/com/ludostep/backend/service/ResourceService.java b/backend/src/main/java/com/ludostep/backend/service/ResourceService.java
+index 9d5644f..7a3de04 100644
+--- a/backend/src/main/java/com/ludostep/backend/service/ResourceService.java
++++ b/backend/src/main/java/com/ludostep/backend/service/ResourceService.java
+@@ -3,10 +3,15 @@ package com.ludostep.backend.service;
+ import java.math.BigDecimal;
+ import java.math.RoundingMode;
+ import java.time.LocalDate;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.UUID;
+ import org.springframework.beans.factory.annotation.Value;
++import org.springframework.http.HttpStatus;
+ import org.springframework.jdbc.core.JdbcTemplate;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
++import org.springframework.web.server.ResponseStatusException;
+ 
+ @Service
+ public class ResourceService {
+@@ -25,9 +30,18 @@ public class ResourceService {
+                 .divide(BigDecimal.valueOf(rate), 0, RoundingMode.DOWN).longValueExact();
+     }
+ 
++    // All economy writers must serialize on this account row. A future caller
++    // which also changes daily_steps must lock that day BEFORE this row, as sync does.
++    private long lockBalance(long userId) {
++        jdbc.update("INSERT INTO resources(user_id) VALUES (?) ON CONFLICT DO NOTHING", userId);
++        return jdbc.queryForObject("SELECT amount FROM resources WHERE user_id=? FOR UPDATE",
++                Long.class, userId);
++    }
++
+     // Called after the daily_steps upsert, in the same transaction.
+     @Transactional
+     public void credit(long userId, LocalDate date, int steps) {
++        lockBalance(userId);
+         jdbc.update("""
+                 INSERT INTO daily_resource_accruals(user_id, step_date, exchange_rate)
+                 VALUES (?, ?, ?) ON CONFLICT DO NOTHING
+@@ -37,14 +51,13 @@ public class ResourceService {
+                 WHERE user_id=? AND step_date=? FOR UPDATE
+                 """, (rs, row) -> new Day(rs.getInt(1), rs.getBigDecimal(2), rs.getLong(3)), userId, date);
+         long total = calculate(steps, day.rate(), day.multiplier());
+-        long delta = total - day.credited();
+-        if (delta <= 0) return;
++        long delta = Math.max(0, total - day.credited());
++        // Bump even for a sub-unit step change: snapshot includes daily counts.
+         jdbc.update("""
+-                INSERT INTO resources(user_id, amount, earn_total) VALUES (?, ?, ?)
+-                ON CONFLICT (user_id) DO UPDATE SET
+-                    amount=resources.amount+EXCLUDED.amount,
+-                    earn_total=resources.earn_total+EXCLUDED.earn_total
+-                """, userId, delta, delta);
++                UPDATE resources SET amount=amount+?, earn_total=earn_total+?,
++                    resource_version=resource_version+1 WHERE user_id=?
++                """, delta, delta, userId);
++        if (delta == 0) return;
+         jdbc.update("""
+                 UPDATE daily_resource_accruals SET credited_resource=? WHERE user_id=? AND step_date=?
+                 """, total, userId, date);
+@@ -54,6 +67,41 @@ public class ResourceService {
+                 """, userId, delta, date);
+     }
+ 
++    /** Internal game-service API only. Caller supplies a stable operation ID,
++     * checks game rules and records the game result in the SAME transaction.
++     * A retry with the same ID and cost does not debit twice. No public spend API.
++     */
++    @Transactional
++    public Balance spend(long userId, long cost, UUID operationId) {
++        if (userId <= 0 || cost <= 0 || operationId == null) {
++            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid debit");
++        }
++        long available = lockBalance(userId);
++        var previous = jdbc.query("""
++                SELECT amount, transaction_type FROM resource_transactions
++                WHERE user_id=? AND operation_id=?
++                """, (rs, row) -> new Debit(rs.getLong(1), rs.getString(2)), userId, operationId);
++        if (!previous.isEmpty()) {
++            var debit = previous.getFirst();
++            if (debit.amount() != cost || !"spend".equals(debit.type())) {
++                throw new ResponseStatusException(HttpStatus.CONFLICT, "Operation ID already used");
++            }
++            return balance(userId);
++        }
++        if (available < cost) {
++            throw new ResponseStatusException(HttpStatus.CONFLICT, "Insufficient resources");
++        }
++        jdbc.update("""
++                UPDATE resources SET amount=amount-?, spent_total=spent_total+?,
++                    resource_version=resource_version+1 WHERE user_id=?
++                """, cost, cost, userId);
++        jdbc.update("""
++                INSERT INTO resource_transactions(user_id, amount, transaction_type, operation_id)
++                VALUES (?, ?, 'spend', ?)
++                """, userId, cost, operationId);
++        return balance(userId);
++    }
++
+     @Transactional(readOnly = true)
+     public Balance balance(long userId) {
+         return jdbc.queryForObject("""
+@@ -62,6 +110,42 @@ public class ResourceService {
+                 """, (rs, row) -> new Balance(rs.getLong(1), rs.getLong(2), rs.getLong(3), exchangeRate), userId);
+     }
+ 
++    // One SELECT, hence one PostgreSQL MVCC snapshot. Balance and daily credits
++    // cannot refer to different commits, even during concurrent background sync.
++    @Transactional(readOnly = true)
++    public Snapshot snapshot(long userId) {
++        return jdbc.query("""
++                SELECT COALESCE(r.amount,0) AS balance, COALESCE(r.earn_total,0) AS earned,
++                    COALESCE(r.spent_total,0) AS spent, COALESCE(r.resource_version,0) AS version,
++                    s.step_date, s.step_count, a.exchange_rate, a.multiplier, a.credited_resource
++                FROM users u LEFT JOIN resources r ON r.user_id=u.id
++                LEFT JOIN daily_steps s ON s.user_id=u.id
++                LEFT JOIN daily_resource_accruals a ON a.user_id=s.user_id AND a.step_date=s.step_date
++                WHERE u.id=? ORDER BY s.step_date
++                """, rs -> {
++            if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found");
++            long balance = rs.getLong("balance"), earned = rs.getLong("earned"),
++                    spent = rs.getLong("spent"), version = rs.getLong("version");
++            List<DaySnapshot> days = new ArrayList<>();
++            do {
++                LocalDate date = rs.getObject("step_date", LocalDate.class);
++                if (date != null) {
++                    Integer rate = rs.getObject("exchange_rate", Integer.class);
++                    BigDecimal factor = rs.getBigDecimal("multiplier");
++                    days.add(new DaySnapshot(date.toString(), rs.getInt("step_count"), rate,
++                            factor == null ? null : factor.movePointRight(2).intValueExact(),
++                            rs.getObject("credited_resource", Long.class)));
++                }
++            } while (rs.next());
++            return new Snapshot(balance, earned, spent, exchangeRate, version, List.copyOf(days));
++        }, userId);
++    }
++
+     private record Day(int rate, BigDecimal multiplier, long credited) {}
++    private record Debit(long amount, String type) {}
+     public record Balance(long balance, long earnTotal, long spentTotal, int stepsPerResource) {}
++    public record DaySnapshot(String stepDate, int stepCount, Integer exchangeRate,
++            Integer multiplierHundredths, Long creditedResource) {}
++    public record Snapshot(long balance, long earnTotal, long spentTotal, int stepsPerResource,
++            long version, List<DaySnapshot> days) {}
+ }
+diff --git a/backend/src/test/java/com/ludostep/backend/integration/DailyStepsIntegrationTest.java b/backend/src/test/java/com/ludostep/backend/integration/DailyStepsIntegrationTest.java
+index 30c325e..77e6758 100644
+--- a/backend/src/test/java/com/ludostep/backend/integration/DailyStepsIntegrationTest.java
++++ b/backend/src/test/java/com/ludostep/backend/integration/DailyStepsIntegrationTest.java
+@@ -2,6 +2,7 @@ package com.ludostep.backend.integration;
+ 
+ import com.ludostep.backend.entity.User;
+ import com.ludostep.backend.repository.UserRepository;
++import com.ludostep.backend.service.ResourceService;
+ import java.time.LocalDate;
+ import java.util.UUID;
+ import org.junit.jupiter.api.Test;
+@@ -10,12 +11,15 @@ import org.springframework.boot.test.context.SpringBootTest;
+ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+ import org.springframework.jdbc.core.JdbcTemplate;
+ import org.springframework.mock.web.MockHttpSession;
++import org.springframework.http.HttpStatus;
++import org.springframework.web.server.ResponseStatusException;
+ import org.springframework.test.context.ActiveProfiles;
+ import org.springframework.test.web.servlet.MockMvc;
+ import org.springframework.transaction.annotation.Transactional;
+ import static org.junit.jupiter.api.Assertions.*;
+ import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+ 
+@@ -27,6 +31,7 @@ class DailyStepsIntegrationTest {
+     @Autowired MockMvc mvc;
+     @Autowired UserRepository users;
+     @Autowired JdbcTemplate jdbc;
++    @Autowired ResourceService resources;
+     private static final LocalDate DATE = LocalDate.of(2025, 1, 1);
+ 
+     private long createUser() {
+@@ -85,6 +90,75 @@ class DailyStepsIntegrationTest {
+         assertEquals(5L, jdbc.queryForObject("SELECT amount FROM resources WHERE user_id=?", Long.class, id));
+     }
+ 
++    @Test void snapshotShowsCoherentDailyCreditsAndProtectsAccount() throws Exception {
++        long id = createUser(), other = createUser();
++        String path = "/api/users/" + id + "/resources/snapshot";
++        mvc.perform(get(path).with(user(Long.toString(id))))
++                .andExpect(status().isOk()).andExpect(jsonPath("$.balance").value(0))
++                .andExpect(jsonPath("$.days").isEmpty());
++        send(id, DATE, 250, 250);
++        send(id, DATE.plusDays(1), 99, 99);
++        mvc.perform(get(path).with(user(Long.toString(id))))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.balance").value(2))
++                .andExpect(jsonPath("$.earnTotal").value(2))
++                .andExpect(jsonPath("$.spentTotal").value(0))
++                .andExpect(jsonPath("$.stepsPerResource").value(100))
++                .andExpect(jsonPath("$.version").value(2))
++                .andExpect(jsonPath("$.days[0].stepDate").value(DATE.toString()))
++                .andExpect(jsonPath("$.days[0].stepCount").value(250))
++                .andExpect(jsonPath("$.days[0].creditedResource").value(2))
++                .andExpect(jsonPath("$.days[0].exchangeRate").value(100))
++                .andExpect(jsonPath("$.days[0].multiplierHundredths").value(100))
++                .andExpect(jsonPath("$.days[1].creditedResource").value(0));
++        mvc.perform(get(path).with(user(Long.toString(other))))
++                .andExpect(status().isForbidden());
++        mvc.perform(get(path)).andExpect(status().isUnauthorized());
++    }
++
++    @Test void historicalStepsWithoutAccrualAreNotCreditedBySnapshot() throws Exception {
++        long id = createUser();
++        jdbc.update("INSERT INTO daily_steps(user_id,step_date,step_count) VALUES (?,?,?)",
++                id, DATE, 8500);
++        var snapshot = resources.snapshot(id);
++        assertEquals(0, snapshot.balance());
++        assertEquals(8500, snapshot.days().getFirst().stepCount());
++        assertNull(snapshot.days().getFirst().creditedResource());
++        send(id, DATE, 8500, 8500);
++        assertEquals(85, resources.snapshot(id).balance());
++    }
++
++    @Test void internalDebitIsIdempotentAndDoesNotAffectDailyCredit() throws Exception {
++        long id = createUser();
++        send(id, DATE, 5000, 5000);
++        UUID operation = UUID.randomUUID();
++        assertEquals(30, resources.spend(id, 20, operation).balance());
++        assertEquals(30, resources.spend(id, 20, operation).balance());
++        send(id, DATE, 6000, 6000);
++        var snapshot = resources.snapshot(id);
++        assertEquals(40, snapshot.balance());
++        assertEquals(60, snapshot.earnTotal());
++        assertEquals(20, snapshot.spentTotal());
++        assertEquals(3, snapshot.version());
++        assertEquals(60L, snapshot.days().getFirst().creditedResource());
++        assertEquals(1L, jdbc.queryForObject("""
++                SELECT count(*) FROM resource_transactions WHERE user_id=? AND transaction_type='spend'
++                """, Long.class, id));
++        var error = assertThrows(ResponseStatusException.class,
++                () -> resources.spend(id, 21, operation));
++        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
++    }
++
++    @Test void insufficientBalanceCannotBeDebited() throws Exception {
++        long id = createUser();
++        send(id, DATE, 1000, 1000);
++        var error = assertThrows(ResponseStatusException.class,
++                () -> resources.spend(id, 11, UUID.randomUUID()));
++        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
++        assertEquals(10, resources.balance(id).balance());
++        assertEquals(0, resources.balance(id).spentTotal());
++    }
++
+     private record Account(long id, MockHttpSession session) {}
+ 
+     private Account registerAndLogin() throws Exception {
+diff --git a/backend/src/test/java/com/ludostep/backend/integration/ResourceConcurrencyIntegrationTest.java b/backend/src/test/java/com/ludostep/backend/integration/ResourceConcurrencyIntegrationTest.java
+new file mode 100644
+index 0000000..ef512c1
+--- /dev/null
++++ b/backend/src/test/java/com/ludostep/backend/integration/ResourceConcurrencyIntegrationTest.java
+@@ -0,0 +1,114 @@
++package com.ludostep.backend.integration;
++
++import com.ludostep.backend.entity.User;
++import com.ludostep.backend.repository.UserRepository;
++import com.ludostep.backend.service.DailyStepsService;
++import com.ludostep.backend.service.ResourceService;
++import java.time.LocalDate;
++import java.util.UUID;
++import java.util.concurrent.Callable;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.Executors;
++import java.util.concurrent.TimeUnit;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.http.HttpStatus;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.test.context.ActiveProfiles;
++import org.springframework.web.server.ResponseStatusException;
++import static org.junit.jupiter.api.Assertions.*;
++
++/** Separate committed transactions, unlike the rollback-only MockMvc tests. */
++@SpringBootTest
++@ActiveProfiles("test")
++class ResourceConcurrencyIntegrationTest {
++    @Autowired UserRepository users;
++    @Autowired DailyStepsService steps;
++    @Autowired ResourceService resources;
++    @Autowired JdbcTemplate jdbc;
++    private long userId;
++    private static final LocalDate DATE = LocalDate.of(2025, 1, 1);
++
++    @BeforeEach void createAccount() {
++        String name = "resources-concurrency-" + UUID.randomUUID();
++        User user = new User();
++        user.setDisplayName("Resource test");
++        user.setEmail(name + "@example.com");
++        user.setPasswordHash("test-hash");
++        userId = users.saveAndFlush(user).getId();
++    }
++
++    @AfterEach void clean() {
++        if (userId > 0) jdbc.update("DELETE FROM users WHERE id=?", userId);
++    }
++
++    private record Pair<T>(T first, T second) {}
++
++    private <T> Pair<T> parallel(Callable<T> first, Callable<T> second) throws Exception {
++        var executor = Executors.newFixedThreadPool(2);
++        var ready = new CountDownLatch(2);
++        var go = new CountDownLatch(1);
++        try {
++            var a = executor.submit(() -> {
++                ready.countDown();
++                if (!go.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Start timeout");
++                return first.call();
++            });
++            var b = executor.submit(() -> {
++                ready.countDown();
++                if (!go.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Start timeout");
++                return second.call();
++            });
++            assertTrue(ready.await(5, TimeUnit.SECONDS));
++            go.countDown();
++            return new Pair<>(a.get(20, TimeUnit.SECONDS), b.get(20, TimeUnit.SECONDS));
++        } finally {
++            go.countDown();
++            executor.shutdownNow();
++            executor.awaitTermination(25, TimeUnit.SECONDS);
++        }
++    }
++
++    @Test void simultaneousUploadsCreditOnlyMaximumAndSeparateDays() throws Exception {
++        parallel(() -> steps.sync(userId, DATE, 8500), () -> steps.sync(userId, DATE, 9000));
++        parallel(() -> steps.sync(userId, DATE, 9500),
++                () -> steps.sync(userId, DATE.plusDays(1), 250));
++        var snapshot = resources.snapshot(userId);
++        assertEquals(97, snapshot.balance());
++        assertEquals(97, snapshot.earnTotal());
++        assertEquals(95L, snapshot.days().getFirst().creditedResource());
++        assertEquals(2L, snapshot.days().getLast().creditedResource());
++    }
++
++    @Test void twoRetriesOfSameDebitSpendExactlyOnce() throws Exception {
++        steps.sync(userId, DATE, 5000);
++        UUID operation = UUID.randomUUID();
++        parallel(() -> resources.spend(userId, 20, operation),
++                () -> resources.spend(userId, 20, operation));
++        assertEquals(30, resources.balance(userId).balance());
++        assertEquals(20, resources.balance(userId).spentTotal());
++        assertEquals(1L, jdbc.queryForObject("""
++                SELECT count(*) FROM resource_transactions WHERE user_id=? AND transaction_type='spend'
++                """, Long.class, userId));
++    }
++
++    @Test void competingDebitsCannotOverdrawBalance() throws Exception {
++        steps.sync(userId, DATE, 1000);
++        Callable<Boolean> attempt = () -> {
++            try {
++                resources.spend(userId, 7, UUID.randomUUID());
++                return true;
++            } catch (ResponseStatusException error) {
++                assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
++                return false;
++            }
++        };
++        var outcomes = parallel(attempt, attempt);
++        assertNotEquals(outcomes.first(), outcomes.second());
++        assertEquals(3, resources.balance(userId).balance());
++        assertEquals(7, resources.balance(userId).spentTotal());
++    }
++}
+diff --git a/database/ludostep.sql b/database/ludostep.sql
+index 00ee92d..99f251b 100644
+--- a/database/ludostep.sql
++++ b/database/ludostep.sql
+@@ -399,4 +399,12 @@ CREATE TABLE daily_resource_accruals (
+ );
+ ALTER TABLE resource_transactions ADD COLUMN step_date DATE;
+ 
+-COMMIT;
+\ No newline at end of file
++-- Monotonic per-account version for coherent mobile resource snapshots.
++ALTER TABLE resources ADD COLUMN resource_version BIGINT NOT NULL DEFAULT 0
++    CHECK (resource_version >= 0);
++-- An internal game operation may debit its cost at most once.
++ALTER TABLE resource_transactions ADD COLUMN operation_id UUID;
++CREATE UNIQUE INDEX uq_resource_transactions_operation
++    ON resource_transactions (user_id, operation_id) WHERE operation_id IS NOT NULL;
++
++COMMIT;
+diff --git a/database/ludostep_test.sql b/database/ludostep_test.sql
+index 530d496..7436ab4 100644
+--- a/database/ludostep_test.sql
++++ b/database/ludostep_test.sql
+@@ -399,4 +399,12 @@ CREATE TABLE daily_resource_accruals (
+ );
+ ALTER TABLE resource_transactions ADD COLUMN step_date DATE;
+ 
+-COMMIT;
+\ No newline at end of file
++-- Monotonic per-account version for coherent mobile resource snapshots.
++ALTER TABLE resources ADD COLUMN resource_version BIGINT NOT NULL DEFAULT 0
++    CHECK (resource_version >= 0);
++-- An internal game operation may debit its cost at most once.
++ALTER TABLE resource_transactions ADD COLUMN operation_id UUID;
++CREATE UNIQUE INDEX uq_resource_transactions_operation
++    ON resource_transactions (user_id, operation_id) WHERE operation_id IS NOT NULL;
++
++COMMIT;
+diff --git a/database/migrations/V5__resource_snapshots_and_debits.sql b/database/migrations/V5__resource_snapshots_and_debits.sql
+new file mode 100644
+index 0000000..dfe8045
+--- /dev/null
++++ b/database/migrations/V5__resource_snapshots_and_debits.sql
+@@ -0,0 +1,9 @@
++BEGIN;
++-- Monotonic per-account version for coherent mobile resource snapshots.
++ALTER TABLE resources ADD COLUMN resource_version BIGINT NOT NULL DEFAULT 0
++    CHECK (resource_version >= 0);
++-- An internal game operation may debit its cost at most once.
++ALTER TABLE resource_transactions ADD COLUMN operation_id UUID;
++CREATE UNIQUE INDEX uq_resource_transactions_operation
++    ON resource_transactions (user_id, operation_id) WHERE operation_id IS NOT NULL;
++COMMIT;
+diff --git a/mobile/integration_test/resource_storage_test.dart b/mobile/integration_test/resource_storage_test.dart
+new file mode 100644
+index 0000000..46e847f
+--- /dev/null
++++ b/mobile/integration_test/resource_storage_test.dart
+@@ -0,0 +1,59 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:integration_test/integration_test.dart';
++import 'package:mobile/core/database/local_database.dart';
++import 'package:mobile/features/resources/models/resource_snapshot.dart';
++import 'package:mobile/features/resources/repositories/resource_cache.dart';
++import 'package:mobile/features/step_tracking/models/daily_steps.dart';
++import 'package:mobile/features/step_tracking/repositories/step_repository.dart';
++import 'package:mobile/features/step_tracking/repositories/step_sync_repository.dart';
++import 'package:sqflite_sqlcipher/sqflite.dart';
++
++void main() {
++  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
++  const user = -900021, other = -900022, date = '2026-12-05';
++  final cache = ResourceCache.instance;
++  late Database db;
++  final now = DateTime.utc(2026, 12, 5, 12);
++  ResourceSnapshot snapshot(int version, int balance, {int credited = 0}) => ResourceSnapshot(
++    balance: balance, earnTotal: balance, spentTotal: 0, stepsPerResource: 100,
++    version: version, days: credited == 0 ? {} : {date: ResourceDay(stepDate: date,
++      stepCount: credited * 100, exchangeRate: 100, multiplierHundredths: 100,
++      creditedResource: credited)});
++  Future<void> clean() async {
++    for (final table in ['local_daily_steps', ResourceCache.table]) {
++      await db.delete(table, where: 'user_id IN (?, ?)', whereArgs: [user, other]);
++    }
++  }
++  setUp(() async { db = await LocalDatabase.instance.database; await clean(); });
++  tearDown(clean);
++
++  testWidgets('resource cache is per user; dirty flag survives ACK', (_) async {
++    final generation = await cache.markDirty(user);
++    await cache.save(user, snapshot(0, 1000), generation);
++    expect(await cache.needsRefresh(user), isFalse);
++    expect(await cache.displayBalance(other), isNull);
++    final day = await StepRepository.instance.save(DailySteps(userId: user, date: date,
++      count: 5000, updatedAt: now, source: 'health_connect'));
++    expect(await cache.displayBalance(user), 1050);
++    expect(await StepSyncRepository().confirm(day, 5000, now), isTrue);
++    expect(await cache.needsRefresh(user), isTrue);
++    expect(await cache.displayBalance(user), 1050);
++    final next = await cache.markDirty(user);
++    await cache.save(user, snapshot(1, 1050, credited: 50), next);
++    expect(await cache.needsRefresh(user), isFalse);
++    expect(await cache.displayBalance(user), 1050);
++  });
++  testWidgets('out-of-order responses cannot roll back balance or clear newer dirty state', (_) async {
++    final older = await cache.markDirty(user);
++    final newer = await cache.markDirty(user);
++    await cache.save(user, snapshot(2, 900), newer);
++    await cache.save(user, snapshot(1, 1000), older);
++    expect(await cache.displayBalance(user), 900);
++    expect(await cache.needsRefresh(user), isFalse);
++    final pending = await cache.markDirty(user);
++    await cache.save(user, snapshot(2, 900), newer);
++    expect(await cache.needsRefresh(user), isTrue);
++    await cache.save(user, snapshot(3, 910), pending);
++    expect(await cache.needsRefresh(user), isFalse);
++  });
++}
+diff --git a/mobile/integration_test/step_sync_storage_test.dart b/mobile/integration_test/step_sync_storage_test.dart
+index fed88db..99c377c 100644
+--- a/mobile/integration_test/step_sync_storage_test.dart
++++ b/mobile/integration_test/step_sync_storage_test.dart
+@@ -19,6 +19,7 @@ void main() {
+     updatedAt: now.add(Duration(minutes: minutes)));
+   Future<void> clean() async {
+     await db.delete(table, where: 'user_id IN (?, ?)', whereArgs: [user, other]);
++    await db.delete('local_resource_state', where: 'user_id IN (?, ?)', whereArgs: [user, other]);
+   }
+   setUp(() async { db = await LocalDatabase.instance.database; await clean(); });
+   tearDown(clean);
+diff --git a/mobile/lib/core/database/local_database.dart b/mobile/lib/core/database/local_database.dart
+index fe648db..6129477 100644
+--- a/mobile/lib/core/database/local_database.dart
++++ b/mobile/lib/core/database/local_database.dart
+@@ -11,7 +11,7 @@ class LocalDatabase {
+   static final instance = LocalDatabase._();
+   static const name = 'ludostep-local.db';
+   static const _keyName = 'ludostep.local.database.key.v1';
+-  static const _version = 1;
++  static const _version = 2;
+   final _storage = FlutterSecureStorage();
+   Future<Database>? _opening;
+ 
+@@ -62,10 +62,14 @@ class LocalDatabase {
+         )''');
+         await db.execute('CREATE INDEX idx_daily_steps_sync_status '
+             'ON local_daily_steps(user_id, sync_status)');
++        await _createResourceState(db);
+       },
+       onUpgrade: (db, oldVersion, newVersion) async {
+-        // Add explicit sequential schema migrations when the version changes.
+-        throw UnsupportedError('Нет миграции $oldVersion → $newVersion');
++        if (oldVersion == 1 && newVersion == 2) {
++          await _createResourceState(db);
++        } else {
++          throw UnsupportedError('Нет миграции $oldVersion → $newVersion');
++        }
+       },
+     );
+     try {
+@@ -77,6 +81,15 @@ class LocalDatabase {
+     }
+   }
+ 
++  Future<void> _createResourceState(Database db) async {
++    await db.execute('''CREATE TABLE local_resource_state (
++      user_id INTEGER PRIMARY KEY,
++      snapshot TEXT,
++      generation INTEGER NOT NULL DEFAULT 0,
++      clean_generation INTEGER NOT NULL DEFAULT 0
++    )''');
++  }
++
+   /// Copy the old development database before removing its plaintext files.
+   /// Re-running after an interruption does not overwrite existing records.
+   Future<void> _importLegacy(Database db, String path) async {
+diff --git a/mobile/lib/features/home/screens/home_screen.dart b/mobile/lib/features/home/screens/home_screen.dart
+index 01e2cbf..ffd72b8 100644
+--- a/mobile/lib/features/home/screens/home_screen.dart
++++ b/mobile/lib/features/home/screens/home_screen.dart
+@@ -21,6 +21,7 @@ import '../../step_tracking/repositories/step_repository.dart';
+ import '../../step_tracking/models/daily_steps.dart';
+ import '../../tasks/screens/tasks_screen.dart';
+ import '../../inventory/screens/inventory_screen.dart';
++import '../../resources/repositories/resource_cache.dart';
+ 
+ // ==============================================
+ // LUDO-STEP DESIGN SYSTEM
+@@ -78,10 +79,14 @@ class _HomeScreenState extends State<HomeScreen>
+   StreamSubscription<List<ConnectivityResult>>? _networkSubscription;
+   int _networkRevision = 0;
+   bool _networkActive = true;
+-  final _stepSync = StepSyncCoordinator(StepSyncRuntime.run);
++  late final _stepSync = StepSyncCoordinator(_syncStepsAndResources);
++  bool _forceBalanceRefresh = true;
++  bool _reconnectOnly = false;
++  int? _resourceBalance;
++  int _resourceReadRevision = 0;
++  Future<void>? _stepRefresh;
+   bool _syncScheduled = false;
+   bool _schedulingSync = false;
+-  bool _refreshingSteps = false;
+   bool _backgroundScheduled = false;
+   bool _backgroundChecked = false;
+   bool _configuringBackground = false;
+@@ -134,7 +139,8 @@ class _HomeScreenState extends State<HomeScreen>
+     if (!mounted || _isLoggingOut || !_networkActive) return;
+     final online = results.any((r) => r != ConnectivityResult.none);
+     if (_stepSync.networkChanged(online)) {
+-      unawaited(_loadSteps());
++      _reconnectOnly = true;
++      unawaited(_finishStepRefresh());
+     }
+   }
+ 
+@@ -151,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen>
+     } catch (error) {
+       debugPrint('LudoStep connectivity: ${error.runtimeType}');
+     }
+-    if (mounted && !_isLoggingOut && _networkActive) await _loadSteps();
++    if (mounted && !_isLoggingOut && _networkActive) await _finishStepRefresh();
+   }
+ 
+   void _stopNetworkListener() {
+@@ -192,6 +198,7 @@ class _HomeScreenState extends State<HomeScreen>
+     if (state == AppLifecycleState.resumed && !_isLoggingOut)
+     {
+       _networkActive = true;
++      _forceBalanceRefresh = true;
+       _stepSync.requestSoon();
+       // Do not reset background collection flags on every foreground return.
+       // The background task is already registered for this account; enabling
+@@ -269,14 +276,54 @@ class _HomeScreenState extends State<HomeScreen>
+   // HEALTH CONNECT
+   // ==========================================
+ 
+-  Future<void> _loadSteps() async {
+-    if (!mounted || _refreshingSteps || _isLoggingOut) return;
++  Future<void> _loadSteps() {
++    if (!mounted || _isLoggingOut) return Future<void>.value();
++    return _stepRefresh ??= _loadStepsOnce().whenComplete(() {
++      _stepRefresh = null;
++    });
++  }
++
++  Future<void> _finishStepRefresh() async {
++    await _loadSteps();
++    final userId = ApiClient.instance.currentUser?.id;
++    if (mounted && !_isLoggingOut && _networkActive && userId != null) {
++      await _stepSync.finishRequested(userId);
++    }
++  }
++
++  Future<bool> _syncStepsAndResources(int userId) async {
++    // A scheduled foreground tick refreshes the balance even without new
++    // steps (another device may have spent resources). Reconnect alone
++    // performs no HTTP when neither steps nor cached balance need a retry.
++    final force = _forceBalanceRefresh || !_reconnectOnly;
++    _forceBalanceRefresh = false;
++    _reconnectOnly = false;
++    final ok = await StepSyncRuntime.run(userId, refreshBalance: force);
++    if (!ok && force) _forceBalanceRefresh = true;
++    await _refreshDisplayedResource(userId);
++    return ok;
++  }
++
++  Future<void> _refreshDisplayedResource(int userId) async {
++    final revision = ++_resourceReadRevision;
++    try {
++      final balance = await ResourceCache.instance.displayBalance(userId);
++      if (mounted && !_isLoggingOut && revision == _resourceReadRevision &&
++          ApiClient.instance.currentUser?.id == userId && balance != _resourceBalance) {
++        setState(() => _resourceBalance = balance);
++      }
++    } catch (error) {
++      debugPrint('LudoStep resources cache: ${error.runtimeType}');
++    }
++  }
++
++  Future<void> _loadStepsOnce() async {
++    if (!mounted || _isLoggingOut) return;
+     final userId = ApiClient.instance.currentUser?.id;
+     if (userId == null) {
+       setState(() { _isLoadingSteps = false; _stepsError = 'Нет пользователя'; });
+       return;
+     }
+-    _refreshingSteps = true;
+     final now = DateTime.now();
+     bool isCurrent() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId &&
+         DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
+@@ -288,6 +335,7 @@ class _HomeScreenState extends State<HomeScreen>
+         _isLoadingSteps = cached == null;
+       });
+       unawaited(_loadWeeklyHistory(userId));
++      unawaited(_refreshDisplayedResource(userId));
+       final day = await _stepService.refreshToday(userId, now);
+       if (!isCurrent()) return;
+       setState(() { _stepsToday = day.count; _stepsError = null; });
+@@ -311,11 +359,13 @@ class _HomeScreenState extends State<HomeScreen>
+         setState(() { _stepsError = 'Данные не обновлены'; });
+       }
+     } finally {
+-      _refreshingSteps = false;
+       if (mounted) setState(() { _isLoadingSteps = false; });
+       if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+-        if (_networkActive) unawaited(_stepSync.tick(userId));
+-        if (!_syncScheduled && !_schedulingSync) {
++        await _refreshDisplayedResource(userId);
++        if (mounted && !_isLoggingOut && _networkActive) {
++          unawaited(_stepSync.tick(userId));
++        }
++        if (mounted && !_isLoggingOut && !_syncScheduled && !_schedulingSync) {
+           unawaited(_scheduleStepSync(userId));
+         }
+       }
+@@ -808,11 +858,17 @@ class _HomeScreenState extends State<HomeScreen>
+ 
+   void _selectTab(int index)
+   {
++    final enteringWheel = index == 1 && _selectedIndex != 1;
+     setState(()
+     {
+       _selectedIndex = index;
+     });
+ 
++    if (enteringWheel) {
++      _forceBalanceRefresh = true;
++      _stepSync.requestSoon();
++      unawaited(_finishStepRefresh());
++    }
+     if (index == 2)
+     {
+       _loadSteps();
+@@ -1437,6 +1493,7 @@ class _HomeScreenState extends State<HomeScreen>
+               expandedCircleSize: expandedCircle,
+               collapsedCircleSize: collapsedCircle,
+               steps: _stepsToday,
++              resourceBalance: _resourceBalance == null ? null : _formatNumber(_resourceBalance!),
+               dailyGoal: _dailyGoal,
+               isLoading: _isLoadingSteps,
+               date: _getTodayDate(),
+@@ -1614,6 +1671,7 @@ class _HomeScreenState extends State<HomeScreen>
+     required IconData icon,
+     required String title,
+     required String description,
++    bool showResourceBalance = false,
+   })
+   {
+     return Center(
+@@ -1622,6 +1680,10 @@ class _HomeScreenState extends State<HomeScreen>
+         child: Column(
+           mainAxisSize: MainAxisSize.min,
+           children: [
++            if (showResourceBalance) ...[
++              _ResourceBalanceBadge(value: _resourceBalance == null ? null : _formatNumber(_resourceBalance!)),
++              const SizedBox(height: 18),
++            ],
+             Icon(
+               icon,
+               color: _HomeColors.mint,
+@@ -1686,6 +1748,7 @@ class _HomeScreenState extends State<HomeScreen>
+         page = _buildPlaceholderPage(
+           icon: Icons.casino_outlined,
+           title: 'Колесо приключений',
++          showResourceBalance: true,
+           description: 'Здесь можно будет тратить игровые '
+               'ресурсы и получать награды.',
+         );
+@@ -2363,11 +2426,39 @@ class _HomeCirclePauseScrollPhysics extends ClampingScrollPhysics {
+ // COLLAPSING HEADER
+ // ==============================================
+ 
++class _ResourceBalanceBadge extends StatelessWidget {
++  const _ResourceBalanceBadge({required this.value});
++  final String? value;
++
++  @override
++  Widget build(BuildContext context) => Container(
++    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
++    decoration: BoxDecoration(
++      color: _HomeColors.surfaceLight,
++      border: Border.all(color: _HomeColors.border),
++      borderRadius: BorderRadius.circular(14),
++    ),
++    child: FittedBox(
++      fit: BoxFit.scaleDown,
++      child: Row(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          const Icon(Icons.monetization_on_rounded, color: _HomeColors.amber, size: 18),
++          const SizedBox(width: 6),
++          Text(value ?? '…', style: const TextStyle(
++            color: _HomeColors.text, fontSize: 14, fontWeight: FontWeight.w700)),
++        ],
++      ),
++    ),
++  );
++}
++
+ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
+ {
+   final double expandedCircleSize;
+   final double collapsedCircleSize;
+   final int steps;
++  final String? resourceBalance;
+   final int dailyGoal;
+   final bool isLoading;
+   final String date;
+@@ -2382,6 +2473,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
+     required this.expandedCircleSize,
+     required this.collapsedCircleSize,
+     required this.steps,
++    required this.resourceBalance,
+     required this.dailyGoal,
+     required this.isLoading,
+     required this.date,
+@@ -2432,6 +2524,12 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
+                     icon: const _InventoryIcon(),
+                     onPressed: onInventoryPressed,
+                   ),
++                  Flexible(
++                    child: Padding(
++                      padding: const EdgeInsets.symmetric(horizontal: 8),
++                      child: _ResourceBalanceBadge(value: resourceBalance),
++                    ),
++                  ),
+                   _HeaderButton(
+                     icon: const _ProfileIcon(),
+                     onPressed: onProfilePressed,
+@@ -2465,6 +2563,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
+     return oldDelegate.expandedCircleSize != expandedCircleSize ||
+         oldDelegate.collapsedCircleSize != collapsedCircleSize ||
+         oldDelegate.steps != steps ||
++        oldDelegate.resourceBalance != resourceBalance ||
+         oldDelegate.dailyGoal != dailyGoal ||
+         oldDelegate.isLoading != isLoading ||
+         oldDelegate.date != date ||
+diff --git a/mobile/lib/features/resources/models/resource_snapshot.dart b/mobile/lib/features/resources/models/resource_snapshot.dart
+new file mode 100644
+index 0000000..ef2fffb
+--- /dev/null
++++ b/mobile/lib/features/resources/models/resource_snapshot.dart
+@@ -0,0 +1,104 @@
++import '../../step_tracking/models/daily_steps.dart';
++
++class ResourceDay {
++  const ResourceDay({required this.stepDate, required this.stepCount,
++    this.exchangeRate, this.multiplierHundredths, this.creditedResource});
++
++  final String stepDate;
++  final int stepCount;
++  final int? exchangeRate;
++  final int? multiplierHundredths;
++  final int? creditedResource;
++
++  factory ResourceDay.fromJson(Map<String, dynamic> json) {
++    final date = json['stepDate'];
++    final count = json['stepCount'];
++    final rate = json['exchangeRate'];
++    final factor = json['multiplierHundredths'];
++    final credited = json['creditedResource'];
++    if (date is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) ||
++        count is! int || count < 0 || count > 2147483647 ||
++        (rate == null ? factor != null || credited != null :
++          rate is! int || rate <= 0 || ![100, 150, 200].contains(factor) ||
++          factor is! int || credited is! int || credited < 0)) {
++      throw const FormatException('Invalid resource day');
++    }
++    return ResourceDay(stepDate: date, stepCount: count,
++      exchangeRate: rate as int?, multiplierHundredths: factor as int?,
++      creditedResource: credited as int?);
++  }
++
++  Map<String, dynamic> toJson() => {
++    'stepDate': stepDate, 'stepCount': stepCount, 'exchangeRate': exchangeRate,
++    'multiplierHundredths': multiplierHundredths, 'creditedResource': creditedResource,
++  };
++}
++
++/// The balance and per-day credits MUST come from the same server snapshot.
++/// Local step acknowledgement alone does not say which credits this balance includes.
++class ResourceSnapshot {
++  const ResourceSnapshot({required this.balance, required this.earnTotal,
++    required this.spentTotal, required this.stepsPerResource,
++    required this.version, required this.days});
++
++  final int balance;
++  final int earnTotal;
++  final int spentTotal;
++  final int stepsPerResource;
++  final int version;
++  final Map<String, ResourceDay> days;
++
++  factory ResourceSnapshot.fromJson(Map<String, dynamic> json) {
++    int readInt(String key, {int minimum = 0}) {
++      final value = json[key];
++      if (value is! int || value < minimum) {
++        throw FormatException('Invalid resource snapshot: $key');
++      }
++      return value;
++    }
++    final data = json['days'];
++    if (data is! List) throw const FormatException('Invalid resource days');
++    final days = <String, ResourceDay>{};
++    for (final raw in data) {
++      if (raw is! Map<String, dynamic>) throw const FormatException('Invalid resource day');
++      final day = ResourceDay.fromJson(raw);
++      if (days.containsKey(day.stepDate)) throw const FormatException('Duplicate resource day');
++      days[day.stepDate] = day;
++    }
++    return ResourceSnapshot(balance: readInt('balance'), earnTotal: readInt('earnTotal'),
++      spentTotal: readInt('spentTotal'), stepsPerResource: readInt('stepsPerResource', minimum: 1),
++      version: readInt('version'), days: Map<String, ResourceDay>.unmodifiable(days));
++  }
++
++  Map<String, dynamic> toJson() => {
++    'balance': balance, 'earnTotal': earnTotal, 'spentTotal': spentTotal,
++    'stepsPerResource': stepsPerResource, 'version': version,
++    'days': days.values.map((day) => day.toJson()).toList(),
++  };
++
++  // Exact integer arithmetic, with one rounding per calendar day.
++  static int calculate(int steps, int rate, {int multiplierHundredths = 100}) {
++    if (steps < 0 || rate <= 0 || multiplierHundredths <= 0) {
++      throw ArgumentError('Invalid resource calculation');
++    }
++    return ((BigInt.from(steps) * BigInt.from(multiplierHundredths)) ~/
++        (BigInt.from(rate) * BigInt.from(100))).toInt();
++  }
++
++  int pendingFor(DailySteps local) {
++    final server = days[local.date];
++    // Existing server steps from before stage 1 have no accrual. If already
++    // acknowledged, do not promise a historical backfill which was not requested.
++    if (server != null && server.exchangeRate == null &&
++        local.syncStatus == StepSyncStatus.synced && local.count <= server.stepCount) {
++      return 0;
++    }
++    final expected = calculate(local.count, server?.exchangeRate ?? stepsPerResource,
++      multiplierHundredths: server?.multiplierHundredths ?? 100);
++    final difference = expected - (server?.creditedResource ?? 0);
++    return difference > 0 ? difference : 0;
++  }
++
++  int displayBalance(Iterable<DailySteps> localDays) =>
++      localDays.fold<int>(balance, (sum, day) => sum + pendingFor(day));
++}
+diff --git a/mobile/lib/features/resources/repositories/resource_cache.dart b/mobile/lib/features/resources/repositories/resource_cache.dart
+new file mode 100644
+index 0000000..5ff08c6
+--- /dev/null
++++ b/mobile/lib/features/resources/repositories/resource_cache.dart
+@@ -0,0 +1,69 @@
++import 'dart:convert';
++
++import 'package:sqflite_sqlcipher/sqflite.dart';
++
++import '../../../core/database/local_database.dart';
++import '../../step_tracking/models/daily_steps.dart';
++import '../models/resource_snapshot.dart';
++
++class ResourceCache {
++  static final instance = ResourceCache();
++  static const table = 'local_resource_state';
++
++  Future<Map<String, Object?>?> _row(DatabaseExecutor db, int userId) async {
++    final rows = await db.query(table, where: 'user_id = ?', whereArgs: [userId]);
++    return rows.isEmpty ? null : rows.single;
++  }
++
++  ResourceSnapshot? _decode(Map<String, Object?>? row) {
++    final encoded = row?['snapshot'];
++    return encoded == null ? null : ResourceSnapshot.fromJson(
++        jsonDecode(encoded as String) as Map<String, dynamic>);
++  }
++
++  Future<bool> needsRefresh(int userId) async {
++    final db = await LocalDatabase.instance.database;
++    final row = await _row(db, userId);
++    return row == null || row['snapshot'] == null || row['generation'] != row['clean_generation'];
++  }
++
++  // Persistent across isolates and process restarts; an interrupted request
++  // leaves the balance dirty even if the steps themselves were acknowledged.
++  Future<int> markDirty(int userId) async {
++    final db = await LocalDatabase.instance.database;
++    return db.transaction((txn) => markDirtyInTransaction(txn, userId));
++  }
++
++  // Called in the SAME transaction as a step ACK. This also covers a process
++  // dying just after the ACK but before the runtime can fetch its snapshot.
++  Future<int> markDirtyInTransaction(DatabaseExecutor txn, int userId) async {
++    await txn.insert(table, {'user_id': userId}, conflictAlgorithm: ConflictAlgorithm.ignore);
++    await txn.rawUpdate('UPDATE $table SET generation = generation + 1 WHERE user_id = ?', [userId]);
++    return (await _row(txn, userId))!['generation'] as int;
++  }
++
++  Future<void> save(int userId, ResourceSnapshot snapshot, int generation) async {
++    final db = await LocalDatabase.instance.database;
++    await db.transaction((txn) async {
++      final row = await _row(txn, userId);
++      if (row == null) return;
++      final previous = _decode(row);
++      // A late foreground response must never replace a newer background one.
++      if (previous != null && previous.version > snapshot.version) return;
++      await txn.update(table, {
++        'snapshot': jsonEncode(snapshot.toJson()),
++        if (row['generation'] == generation) 'clean_generation': generation,
++      }, where: 'user_id = ?', whereArgs: [userId]);
++    });
++  }
++
++  Future<int?> displayBalance(int userId) async {
++    final db = await LocalDatabase.instance.database;
++    return db.transaction((txn) async {
++      final snapshot = _decode(await _row(txn, userId));
++      if (snapshot == null) return null;
++      final rows = await txn.query('local_daily_steps', where: 'user_id = ?', whereArgs: [userId]);
++      return snapshot.displayBalance(rows.map(DailySteps.fromMap));
++    });
++  }
++}
+diff --git a/mobile/lib/features/step_tracking/repositories/step_sync_repository.dart b/mobile/lib/features/step_tracking/repositories/step_sync_repository.dart
+index c0cc7c4..921b2f1 100644
+--- a/mobile/lib/features/step_tracking/repositories/step_sync_repository.dart
++++ b/mobile/lib/features/step_tracking/repositories/step_sync_repository.dart
+@@ -1,4 +1,5 @@
+ import '../../../core/database/local_database.dart';
++import '../../resources/repositories/resource_cache.dart';
+ import '../models/daily_steps.dart';
+ import '../services/step_sync_service.dart';
+ 
+@@ -41,6 +42,7 @@ class StepSyncRepository implements StepSyncStore {
+         'synced_at': (previousAt != null && previousAt.isAfter(at)
+             ? previousAt : at).toUtc().toIso8601String(),
+       }, where: _key, whereArgs: args);
++      await ResourceCache.instance.markDirtyInTransaction(txn, sent.userId);
+       return true;
+     });
+   }
+diff --git a/mobile/lib/features/step_tracking/services/background_step_service.dart b/mobile/lib/features/step_tracking/services/background_step_service.dart
+index 97c6dd1..2f632d7 100644
+--- a/mobile/lib/features/step_tracking/services/background_step_service.dart
++++ b/mobile/lib/features/step_tracking/services/background_step_service.dart
+@@ -10,10 +10,10 @@ import '../sources/health_connect_step_source.dart';
+ import 'health_client.dart';
+ import 'step_tracking_service.dart';
+ import 'step_sync_runtime.dart';
+-import 'step_sync_service.dart';
+ 
+ const backgroundStepTask = 'ludostep.steps.refresh';
+-const backgroundSyncTask = 'ludostep.steps.sync.v1';
++const backgroundSyncTask = 'ludostep.steps.sync.v2';
++const _oldBackgroundSyncTask = 'ludostep.steps.sync.v1';
+ const _sessionUserKey = 'ludostep.session.user_id';
+ const _storage = FlutterSecureStorage();
+ 
+@@ -82,6 +82,7 @@ class _SessionStepRepository extends StepRepository {
+ class BackgroundStepService {
+   static final instance = BackgroundStepService();
+   static const interval = Duration(minutes: 15);
++  static const syncInterval = Duration(hours: 1);
+   Future<void>? _initializing;
+ 
+   Future<void> _initialize() async {
+@@ -123,10 +124,13 @@ class BackgroundStepService {
+     if (!Platform.isAndroid || !await _ownsSession(userId)) return false;
+     await _initialize();
+     if (!await _ownsSession(userId)) return false;
++    // KEEP would preserve the previously registered three-hour cadence.
++    await Workmanager().cancelByUniqueName('$_oldBackgroundSyncTask.$userId');
++    if (!await _ownsSession(userId)) return false;
+     await Workmanager().registerPeriodicTask(
+       '$backgroundSyncTask.$userId', backgroundSyncTask,
+-      frequency: StepSyncCoordinator.interval,
+-      initialDelay: StepSyncCoordinator.interval,
++      frequency: syncInterval,
++      initialDelay: syncInterval,
+       constraints: Constraints(networkType: NetworkType.connected),
+       inputData: {'userId': userId},
+       existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+@@ -138,6 +142,7 @@ class BackgroundStepService {
+     if (!Platform.isAndroid) return;
+     await _initialize();
+     await Workmanager().cancelByUniqueName('$backgroundSyncTask.$userId');
++    await Workmanager().cancelByUniqueName('$_oldBackgroundSyncTask.$userId');
+   }
+ 
+   Future<void> cancel(int userId) async {
+diff --git a/mobile/lib/features/step_tracking/services/step_sync_runtime.dart b/mobile/lib/features/step_tracking/services/step_sync_runtime.dart
+index 8379be7..d44504d 100644
+--- a/mobile/lib/features/step_tracking/services/step_sync_runtime.dart
++++ b/mobile/lib/features/step_tracking/services/step_sync_runtime.dart
+@@ -1,5 +1,6 @@
+ import 'package:flutter/foundation.dart';
+ 
++import '../../resources/repositories/resource_cache.dart';
+ import '../repositories/step_sync_repository.dart';
+ import 'step_sync_service.dart';
+ import 'step_sync_transport.dart';
+@@ -9,17 +10,25 @@ class StepSyncRuntime {
+   // the same snapshot safely: PostgreSQL UPSERT and local transactions are
+   // idempotent. A new login must not wait on a previous session's batch.
+   static final Map<(int, String), Future<bool>> _running = {};
++  static final _cache = ResourceCache.instance;
+ 
+-  static Future<bool> run(int userId) async {
++  static Future<bool> run(int userId, {bool refreshBalance = false}) async {
+     try {
+       if (userId <= 0) return true;
+-      if ((await StepSyncRepository().pending(userId)).isEmpty) return true;
++      final pending = await StepSyncRepository().pending(userId);
++      if (pending.isEmpty && !refreshBalance && !await _cache.needsRefresh(userId)) return true;
+       final session = await StepSyncSession.read(userId);
+       if (session == null) {
+         debugPrint('LudoStep sync: skipped (no session)');
+         return false;
+       }
+       final key = (session.userId, session.cookie);
++      final running = _running[key];
++      if (running != null) {
++        final ok = await running;
++        if (!refreshBalance || (ok && (await StepSyncRepository().pending(userId)).isEmpty &&
++            !await _cache.needsRefresh(userId))) return ok;
++      }
+       return await _running.putIfAbsent(key, () async {
+         try {
+           return await _runSession(session);
+@@ -37,13 +46,21 @@ class StepSyncRuntime {
+     final client = StepSyncTransport(session: session, ownsSession: session.isCurrent);
+     var confirmed = 0;
+     try {
++      if (!await session.isCurrent(session.userId)) return false;
++      await _cache.markDirty(session.userId);
+       final ok = await StepSyncService(StepSyncRepository(), send: client.send,
+         ownsSession: session.isCurrent, onConfirmed: () { confirmed++; },
+         onFailure: (error) {
+           final code = error is StepSyncException ? error.statusCode : null;
+           debugPrint('LudoStep sync: failed (${code == null ? error.runtimeType : 'HTTP $code'})');
+         }).sync(session.userId);
+-      debugPrint('LudoStep sync: ${ok ? 'completed' : 'retry'} (confirmed: $confirmed)');
++      if (!await session.isCurrent(session.userId)) return false;
++      // Mark again after the uploads, including a partial batch or a lost ACK.
++      final generation = await _cache.markDirty(session.userId);
++      final snapshot = await client.resourceSnapshot();
++      if (!await session.isCurrent(session.userId)) return false;
++      await _cache.save(session.userId, snapshot, generation);
++      debugPrint('LudoStep sync: ${ok ? 'completed' : 'retry'} (confirmed: $confirmed, resources: refreshed)');
+       return ok;
+     } finally {
+       client.close();
+diff --git a/mobile/lib/features/step_tracking/services/step_sync_service.dart b/mobile/lib/features/step_tracking/services/step_sync_service.dart
+index 83292b2..213b0e6 100644
+--- a/mobile/lib/features/step_tracking/services/step_sync_service.dart
++++ b/mobile/lib/features/step_tracking/services/step_sync_service.dart
+@@ -78,7 +78,7 @@ class StepSyncService {
+ class StepSyncCoordinator {
+   StepSyncCoordinator(this.run, {DateTime Function()? clock})
+       : clock = clock ?? DateTime.now;
+-  static const interval = Duration(hours: 3);
++  static const interval = Duration(minutes: 15);
+   static const retryInterval = Duration(minutes: 5);
+   final Future<bool> Function(int) run;
+   final DateTime Function() clock;
+@@ -114,6 +114,14 @@ class StepSyncCoordinator {
+     try { await task; } finally { _running = null; }
+   }
+ 
++  /// A deliberate UI refresh waits for any current batch and immediately
++  /// handles a request made during that batch, without changing regular tick.
++  Future<void> finishRequested(int userId) async {
++    final running = _running;
++    if (running != null) await running;
++    await tick(userId);
++  }
++
+   Future<void> _attempt(int userId) async {
+     final version = _requestVersion;
+     var ok = false;
+diff --git a/mobile/lib/features/step_tracking/services/step_sync_transport.dart b/mobile/lib/features/step_tracking/services/step_sync_transport.dart
+index ef157b7..a0a9666 100644
+--- a/mobile/lib/features/step_tracking/services/step_sync_transport.dart
++++ b/mobile/lib/features/step_tracking/services/step_sync_transport.dart
+@@ -4,6 +4,7 @@ import 'dart:io';
+ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+ 
+ import '../models/daily_steps.dart';
++import '../../resources/models/resource_snapshot.dart';
+ import 'step_sync_service.dart';
+ 
+ /// Read-only snapshot of the existing authenticated session. Background work
+@@ -133,5 +134,12 @@ class StepSyncTransport {
+     return StepSyncAck(date, count);
+   }
+ 
++  Future<ResourceSnapshot> resourceSnapshot() async {
++    if (!_verified) await _verifyOwner();
++    final json = await _request('GET', '/api/users/${session.userId}/resources/snapshot');
++    if (!await ownsSession(session.userId)) throw const StepSyncException();
++    return ResourceSnapshot.fromJson(json);
++  }
++
+   void close() => _client.close(force: true);
+ }
+diff --git a/mobile/test/resources/resource_snapshot_test.dart b/mobile/test/resources/resource_snapshot_test.dart
+new file mode 100644
+index 0000000..ac89059
+--- /dev/null
++++ b/mobile/test/resources/resource_snapshot_test.dart
+@@ -0,0 +1,65 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mobile/features/resources/models/resource_snapshot.dart';
++import 'package:mobile/features/step_tracking/models/daily_steps.dart';
++
++void main() {
++  const date = '2026-12-05', next = '2026-12-06';
++  DailySteps day(int steps, {String date = '2026-12-05', bool synced = false}) => DailySteps(
++    userId: 7, date: date, count: steps, updatedAt: DateTime.utc(2026, 12, 6),
++    source: 'health_connect', syncStatus: synced ? StepSyncStatus.synced : StepSyncStatus.pending,
++    syncedStepCount: synced ? steps : null,
++  );
++  ResourceSnapshot snapshot({int balance = 1000, int rate = 100,
++    Map<String, ResourceDay> days = const {}}) => ResourceSnapshot(balance: balance,
++      earnTotal: balance, spentTotal: 0, stepsPerResource: rate, version: 1, days: days);
++  ResourceDay credited(int steps, int amount, {int rate = 100}) => ResourceDay(
++    stepDate: date, stepCount: steps, exchangeRate: rate,
++    multiplierHundredths: 100, creditedResource: amount);
++
++  test('round down only after multiplication, independent of sync frequency', () {
++    expect(ResourceSnapshot.calculate(99, 100), 0);
++    expect(ResourceSnapshot.calculate(8550, 100, multiplierHundredths: 150), 128);
++    expect(ResourceSnapshot.calculate(50, 100, multiplierHundredths: 200), 1);
++    expect(ResourceSnapshot.calculate(500, 100), 5);
++  });
++  test('local preview stays identical when server confirms it', () {
++    expect(snapshot().displayBalance([day(5000)]), 1050);
++    final after = snapshot(balance: 1050, days: {date: credited(5000, 50)});
++    expect(after.displayBalance([day(5000, synced: true)]), 1050);
++    expect(after.displayBalance([day(7000)]), 1070);
++  });
++  test('ACK from another isolate does not erase pending preview for old balance', () {
++    expect(snapshot().displayBalance([day(5000, synced: true)]), 1050);
++  });
++  test('a server credit not acknowledged locally is never counted twice', () {
++    final server = snapshot(balance: 1050, days: {date: credited(5000, 50)});
++    expect(server.displayBalance([day(5000)]), 1050);
++    expect(server.displayBalance([day(4000)]), 1050);
++  });
++  test('spent balance is not used as the basis for daily earnings', () {
++    final server = snapshot(balance: 10, days: {date: credited(5000, 50)});
++    expect(server.displayBalance([day(6000)]), 20);
++  });
++  test('remainders do not carry over between days', () {
++    expect(snapshot().displayBalance([day(99), day(99, date: next)]), 1000);
++    expect(snapshot().displayBalance([day(150), day(150, date: next)]), 1002);
++  });
++  test('existing day uses its fixed rate; new day uses current rate', () {
++    final server = snapshot(rate: 200, days: {date: credited(100, 1)});
++    expect(server.displayBalance([day(300), day(300, date: next)]), 1003);
++  });
++  test('old acknowledged day without an accrual is not silently backfilled', () {
++    final server = snapshot(days: {date: const ResourceDay(stepDate: date, stepCount: 5000)});
++    expect(server.displayBalance([day(5000, synced: true)]), 1000);
++    expect(server.displayBalance([day(5100)]), 1051);
++  });
++  test('snapshot JSON round trip and invalid snapshot rejection', () {
++    final original = snapshot(days: {date: credited(5000, 50)});
++    expect(ResourceSnapshot.fromJson(original.toJson()).toJson(), original.toJson());
++    expect(() => ResourceSnapshot.fromJson({...original.toJson(), 'stepsPerResource': 0}),
++      throwsFormatException);
++    expect(() => ResourceSnapshot.fromJson({...original.toJson(), 'days': [
++      credited(5000, 50).toJson(), credited(5000, 50).toJson(),
++    ]}), throwsFormatException);
++  });
++}
+diff --git a/mobile/test/step_tracking/step_sync_service_test.dart b/mobile/test/step_tracking/step_sync_service_test.dart
+index 4581927..07e447f 100644
+--- a/mobile/test/step_tracking/step_sync_service_test.dart
++++ b/mobile/test/step_tracking/step_sync_service_test.dart
+@@ -144,12 +144,12 @@ void main() {
+     expect(await b, isTrue);
+     expect(sent.length, 1);
+   });
+-  test('foreground cadence: immediate, 3 hours, resume, logout', () async {
++  test('foreground cadence: immediate, 15 minutes, resume, logout', () async {
+     var time = now;
+     var calls = 0;
+     final c = StepSyncCoordinator((_) async { calls++; return true; }, clock: () => time);
+     await c.tick(1);
+-    time = time.add(const Duration(hours: 2, minutes: 59));
++    time = time.add(const Duration(minutes: 14));
+     await c.tick(1); expect(calls, 1);
+     time = time.add(const Duration(minutes: 1));
+     await c.tick(1); expect(calls, 2);
+@@ -217,6 +217,21 @@ void main() {
+     await c.tick(1);
+     expect(calls, 2);
+   });
++  test('explicit wheel refresh waits for current sync and then runs immediately', () async {
++    final gate = Completer<bool>();
++    var calls = 0;
++    final c = StepSyncCoordinator((_) async {
++      calls++;
++      return calls == 1 ? await gate.future : true;
++    });
++    final first = c.tick(1);
++    c.requestSoon();
++    final wheel = c.finishRequested(1);
++    gate.complete(true);
++    await first;
++    await wheel;
++    expect(calls, 2);
++  });
+   test('stopped coordinator ignores network recovery', () async {
+     var calls = 0;
+     final c = StepSyncCoordinator((_) async { calls++; return true; });
+diff --git a/mobile/test/step_tracking/step_sync_transport_test.dart b/mobile/test/step_tracking/step_sync_transport_test.dart
+index 3d7f1ea..c860a5a 100644
+--- a/mobile/test/step_tracking/step_sync_transport_test.dart
++++ b/mobile/test/step_tracking/step_sync_transport_test.dart
+@@ -38,6 +38,9 @@ void main() {
+         } else {
+           request.response.write(jsonEncode({'id': wrongOwner ? 8 : 7}));
+         }
++      } else if (request.uri.path == '/api/users/7/resources/snapshot') {
++        request.response.write(jsonEncode({'balance': 100, 'earnTotal': 120,
++          'spentTotal': 20, 'stepsPerResource': 100, 'version': 3, 'days': []}));
+       } else if (request.method == 'GET') {
+         if (rotateCookie) request.response.cookies.add(Cookie('JSESSIONID', 'new-anonymous'));
+         request.response.write(jsonEncode({'token': 'csrf-value', 'headerName': 'X-CSRF-TOKEN'}));
+@@ -106,6 +109,13 @@ void main() {
+     await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
+     expect(requests, isEmpty);
+   });
++  test('balance snapshot reuses the authenticated transport without a CSRF GET', () async {
++    final result = await transport.resourceSnapshot();
++    expect(result.balance, 100);
++    expect(result.version, 3);
++    expect(requests.map((r) => r['path']), ['/api/users/7', '/api/users/7/resources/snapshot']);
++    expect(requests.map((r) => r['cookie']), everyElement('JSESSIONID=session-7'));
++  });
+   test('a different account cannot be sent with this cookie', () async {
+     final other = DailySteps(userId: 8, date: day.date, count: day.count,
+       updatedAt: day.updatedAt, source: day.source);

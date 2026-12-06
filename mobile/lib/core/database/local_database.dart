@@ -11,7 +11,7 @@ class LocalDatabase {
   static final instance = LocalDatabase._();
   static const name = 'ludostep-local.db';
   static const _keyName = 'ludostep.local.database.key.v1';
-  static const _version = 1;
+  static const _version = 2;
   final _storage = FlutterSecureStorage();
   Future<Database>? _opening;
 
@@ -62,10 +62,14 @@ class LocalDatabase {
         )''');
         await db.execute('CREATE INDEX idx_daily_steps_sync_status '
             'ON local_daily_steps(user_id, sync_status)');
+        await _createResourceState(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
-        // Add explicit sequential schema migrations when the version changes.
-        throw UnsupportedError('Нет миграции $oldVersion → $newVersion');
+        if (oldVersion == 1 && newVersion == 2) {
+          await _createResourceState(db);
+        } else {
+          throw UnsupportedError('Нет миграции $oldVersion → $newVersion');
+        }
       },
     );
     try {
@@ -75,6 +79,15 @@ class LocalDatabase {
       await db.close();
       rethrow;
     }
+  }
+
+  Future<void> _createResourceState(Database db) async {
+    await db.execute('''CREATE TABLE local_resource_state (
+      user_id INTEGER PRIMARY KEY,
+      snapshot TEXT,
+      generation INTEGER NOT NULL DEFAULT 0,
+      clean_generation INTEGER NOT NULL DEFAULT 0
+    )''');
   }
 
   /// Copy the old development database before removing its plaintext files.
