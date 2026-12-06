@@ -72,6 +72,19 @@ class DailyStepsIntegrationTest {
         assertEquals(0, stored(a, DATE.plusDays(1)));
         assertEquals(300, stored(b, DATE));
     }
+    @Test void resourceCreditsOnlyDifferenceAndKeepsDaysSeparate() throws Exception {
+        long id = createUser();
+        send(id, DATE, 170, 170);
+        send(id, DATE, 240, 240);
+        send(id, DATE, 240, 240);
+        send(id, DATE, 90, 240);
+        send(id, DATE.plusDays(1), 99, 99);
+        assertEquals(2L, jdbc.queryForObject("SELECT amount FROM resources WHERE user_id=?", Long.class, id));
+        assertEquals(2L, jdbc.queryForObject("SELECT count(*) FROM resource_transactions WHERE user_id=?", Long.class, id));
+        send(id, DATE, 500, 500);
+        assertEquals(5L, jdbc.queryForObject("SELECT amount FROM resources WHERE user_id=?", Long.class, id));
+    }
+
     private record Account(long id, MockHttpSession session) {}
 
     private Account registerAndLogin() throws Exception {
