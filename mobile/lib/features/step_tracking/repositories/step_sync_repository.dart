@@ -1,4 +1,5 @@
 import '../../../core/database/local_database.dart';
+import '../../resources/repositories/resource_cache.dart';
 import '../models/daily_steps.dart';
 import '../services/step_sync_service.dart';
 
@@ -41,6 +42,7 @@ class StepSyncRepository implements StepSyncStore {
         'synced_at': (previousAt != null && previousAt.isAfter(at)
             ? previousAt : at).toUtc().toIso8601String(),
       }, where: _key, whereArgs: args);
+      await ResourceCache.instance.markDirtyInTransaction(txn, sent.userId);
       return true;
     });
   }

@@ -6,14 +6,15 @@ import 'package:workmanager/workmanager.dart';
 
 import '../models/daily_steps.dart';
 import '../repositories/step_repository.dart';
+import '../repositories/step_attribution_repository.dart';
 import '../sources/health_connect_step_source.dart';
 import 'health_client.dart';
 import 'step_tracking_service.dart';
 import 'step_sync_runtime.dart';
-import 'step_sync_service.dart';
 
 const backgroundStepTask = 'ludostep.steps.refresh';
-const backgroundSyncTask = 'ludostep.steps.sync.v1';
+const backgroundSyncTask = 'ludostep.steps.sync.v2';
+const _oldBackgroundSyncTask = 'ludostep.steps.sync.v1';
 const _sessionUserKey = 'ludostep.session.user_id';
 const _storage = FlutterSecureStorage();
 
@@ -71,17 +72,18 @@ class _SessionStepRepository extends StepRepository {
   final int userId;
 
   @override
-  Future<DailySteps> save(DailySteps day) async {
+  Future<DailySteps> save(DailySteps day, {StepReadScope? scope}) async {
     if (day.userId != userId || !await _ownsSession(userId)) {
       throw StateError('Step collection session changed');
     }
-    return super.save(day);
+    return super.save(day, scope: scope);
   }
 }
 
 class BackgroundStepService {
   static final instance = BackgroundStepService();
   static const interval = Duration(minutes: 15);
+  static const syncInterval = Duration(hours: 1);
   Future<void>? _initializing;
 
   Future<void> _initialize() async {
@@ -123,10 +125,13 @@ class BackgroundStepService {
     if (!Platform.isAndroid || !await _ownsSession(userId)) return false;
     await _initialize();
     if (!await _ownsSession(userId)) return false;
+    // KEEP would preserve the previously registered three-hour cadence.
+    await Workmanager().cancelByUniqueName('$_oldBackgroundSyncTask.$userId');
+    if (!await _ownsSession(userId)) return false;
     await Workmanager().registerPeriodicTask(
       '$backgroundSyncTask.$userId', backgroundSyncTask,
-      frequency: StepSyncCoordinator.interval,
-      initialDelay: StepSyncCoordinator.interval,
+      frequency: syncInterval,
+      initialDelay: syncInterval,
       constraints: Constraints(networkType: NetworkType.connected),
       inputData: {'userId': userId},
       existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
@@ -138,6 +143,7 @@ class BackgroundStepService {
     if (!Platform.isAndroid) return;
     await _initialize();
     await Workmanager().cancelByUniqueName('$backgroundSyncTask.$userId');
+    await Workmanager().cancelByUniqueName('$_oldBackgroundSyncTask.$userId');
   }
 
   Future<void> cancel(int userId) async {

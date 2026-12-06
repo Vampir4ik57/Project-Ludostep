@@ -19,6 +19,7 @@ void main() {
     updatedAt: now.add(Duration(minutes: minutes)));
   Future<void> clean() async {
     await db.delete(table, where: 'user_id IN (?, ?)', whereArgs: [user, other]);
+    await db.delete('local_resource_state', where: 'user_id IN (?, ?)', whereArgs: [user, other]);
   }
   setUp(() async { db = await LocalDatabase.instance.database; await clean(); });
   tearDown(clean);

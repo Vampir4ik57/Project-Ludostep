@@ -12,9 +12,11 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class DailyStepsService {
     private final DailyStepsRepository repository;
+    private final ResourceService resources;
 
-    public DailyStepsService(DailyStepsRepository repository) {
+    public DailyStepsService(DailyStepsRepository repository, ResourceService resources) {
         this.repository = repository;
+        this.resources = resources;
     }
 
     @Transactional
@@ -26,6 +28,8 @@ public class DailyStepsService {
         if (count < 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid step count");
         }
-        return new DailyStepsResponse(date.toString(), repository.saveMaximum(userId, date, count));
+        int stored = repository.saveMaximum(userId, date, count);
+        resources.credit(userId, date, stored);
+        return new DailyStepsResponse(date.toString(), stored);
     }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../core/network/api_client.dart';
 
 import '../../step_tracking/models/daily_steps.dart';
 import '../../step_tracking/repositories/step_repository.dart';
@@ -80,6 +81,12 @@ class _InventoryScreenState extends State<InventoryScreen> {
       return;
     }
 
+    final online = await ApiClient.instance.verifyOnline(widget.userId);
+    if (!mounted) return;
+    if (!online) {
+      _showMessage('Для назначения множителя необходимо подключение к серверу.');
+      return;
+    }
     final assigned = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -1059,6 +1066,10 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
       _error = null;
     });
     try {
+      if (!await ApiClient.instance.verifyOnline(widget.userId)) {
+        throw StateError('Для назначения множителя необходимо подключение к серверу.');
+      }
+      if (!mounted) return;
       await TaskRewardsStore.instance.assignModifier(
         userId: widget.userId,
         itemId: widget.item.id,

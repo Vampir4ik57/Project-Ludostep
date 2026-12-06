@@ -10,7 +10,7 @@ import static org.mockito.Mockito.*;
 
 class DailyStepsServiceTest {
     private final DailyStepsRepository repository = mock(DailyStepsRepository.class);
-    private final DailyStepsService service = new DailyStepsService(repository);
+    private final DailyStepsService service = new DailyStepsService(repository, mock(ResourceService.class));
     private final LocalDate today = LocalDate.now(ZoneOffset.UTC);
 
     @Test void futureDateRejected() {

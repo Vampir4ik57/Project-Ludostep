@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/features/resources/models/resource_snapshot.dart';
 import 'package:mobile/features/step_tracking/models/daily_steps.dart';
 import 'package:mobile/features/step_tracking/repositories/step_repository.dart';
+import 'package:mobile/features/step_tracking/repositories/step_attribution_repository.dart';
 import 'package:mobile/features/step_tracking/services/step_tracking_service.dart';
 import 'package:mobile/features/step_tracking/sources/step_source.dart';
 
@@ -9,6 +11,8 @@ class FakeSource implements StepSource {
   bool permitted = true;
   int? count = 100;
   bool failRead = false;
+  int? Function(DateTime, DateTime)? resolve;
+  Future<void> Function()? onRead;
   final calls = <(DateTime, DateTime)>[];
   final counts = <String, int?>{};
   @override
@@ -23,12 +27,14 @@ class FakeSource implements StepSource {
   Future<int?> readSteps(DateTime start, DateTime end) async {
     calls.add((start, end));
     if (failRead) throw StateError('read failed');
+    if (onRead != null) await onRead!();
+    if (resolve != null) return resolve!(start, end);
     final key = DailySteps.dateKey(start);
     return counts.containsKey(key) ? counts[key] : count;
   }
 }
 
-class MemoryRepository implements StepRepository {
+class MemoryRepository extends StepRepository {
   final rows = <(int, String), DailySteps>{};
   int saves = 0;
   @override
@@ -46,10 +52,31 @@ class MemoryRepository implements StepRepository {
     return days.isEmpty ? null : days.first;
   }
   @override
-  Future<DailySteps> save(DailySteps day) async {
+  Future<DailySteps> save(DailySteps day, {StepReadScope? scope}) async {
     saves++;
+    final existing = rows[(day.userId, day.date)];
+    if (scope != null && existing != null && existing.count > day.count) return existing;
     rows[(day.userId, day.date)] = day;
     return day;
+  }
+}
+
+class MemoryAttribution implements StepAttribution {
+  final periods = <(int, DateTime, DateTime?)>[];
+  final legacy = <(int, String), int>{};
+  @override
+  Future<int> legacyCount(int userId, String date) async => legacy[(userId, date)] ?? 0;
+  @override
+  Future<List<StepInterval>> intervals(int userId, DateTime start, DateTime end) async {
+    final result = <StepInterval>[];
+    for (final (owner, a, b) in periods) {
+      if (owner != userId) continue;
+      final left = a.isAfter(start) ? a : start;
+      final right = b != null && b.isBefore(end) ? b : end;
+      if (left.isBefore(right)) result.add((left, right));
+    }
+    result.sort((a, b) => a.$1.compareTo(b.$1));
+    return result;
   }
 }
 
@@ -57,13 +84,15 @@ void main() {
   late FakeSource source;
   late MemoryRepository repo;
   late StepTrackingService service;
+  late MemoryAttribution attribution;
   final now = DateTime(2026, 12, 4, 12, 30);
   DailySteps record(String date, {int user = 1, int count = 80}) => DailySteps(
     userId: user, date: date, count: count, updatedAt: now, source: 'health_connect');
   setUp(() {
     source = FakeSource();
     repo = MemoryRepository();
-    service = StepTrackingService(source, repo);
+    attribution = MemoryAttribution()..periods.add((1, DateTime(2026, 12, 4), null));
+    service = StepTrackingService(source, repo, attribution: attribution);
   });
   test('Reads local midnight to now and saves correct user and source', () async {
     final result = await service.refreshToday(1, now);
@@ -120,26 +149,30 @@ void main() {
     expect((await repo.getDay(1, '2026-12-04'))!.count, 100);
     expect((await repo.getDay(1, '2026-12-05'))!.count, 7);
   });
-  test('No history is imported before first local record', () async {
+  test('No history is imported before the first ownership interval', () async {
     expect(await service.restorePreviousDays(1, now), isTrue);
     expect(source.calls, isEmpty);
   });
   test('Restores missing days and refreshes yesterday', () async {
+    attribution.periods..clear()..add((1, DateTime(2026, 12, 1, 15), null));
     await repo.save(record('2026-12-01'));
     await repo.save(record('2026-12-03'));
     expect(await service.restorePreviousDays(1, now), isTrue);
-    expect(source.calls, [(DateTime(2026, 12, 2), DateTime(2026, 12, 3)),
+    expect(source.calls, [(DateTime(2026, 12, 1, 15), DateTime(2026, 12, 2)),
+      (DateTime(2026, 12, 2), DateTime(2026, 12, 3)),
       (DateTime(2026, 12, 3), DateTime(2026, 12, 4))]);
-    expect((await repo.getDay(1, '2026-12-01'))!.count, 80);
+    expect((await repo.getDay(1, '2026-12-01'))!.count, 100);
     expect((await repo.getDay(1, '2026-12-03'))!.count, 100);
   });
   test('Unavailable historical aggregate leaves restoration incomplete', () async {
+    attribution.periods..clear()..add((1, DateTime(2026, 12, 2), null));
     await repo.save(record('2026-12-02'));
     source.counts['2026-12-03'] = null;
     expect(await service.restorePreviousDays(1, now), isFalse);
     expect(await repo.getDay(1, '2026-12-03'), isNull);
   });
   test('History is limited to 29 previous calendar days', () async {
+    attribution.periods..clear()..add((1, DateTime(2026, 10, 1), null));
     await repo.save(record('2026-10-01'));
     expect(await service.restorePreviousDays(1, now), isTrue);
     expect(source.calls.length, 29);
@@ -152,4 +185,61 @@ void main() {
     expect(await service.cachedToday(1, now), isNull);
     expect(source.calls, isEmpty);
   });
+  test('A -> B -> A never imports another account or the logged-out gap', () async {
+    final start = DateTime(2026, 12, 4, 9);
+    final exit = DateTime(2026, 12, 4, 12);
+    final bStart = DateTime(2026, 12, 4, 13);
+    final bEnd = DateTime(2026, 12, 4, 15);
+    final aAgain = DateTime(2026, 12, 4, 16);
+    final end = DateTime(2026, 12, 4, 18);
+    attribution.periods..clear()..addAll([(1, start, exit), (2, bStart, bEnd), (1, aAgain, null)]);
+    source.resolve = (a, b) => <(DateTime, DateTime), int>{
+      (start, exit): 1000, (bStart, bEnd): 600, (aAgain, end): 400,
+    }[(a, b)];
+    expect((await service.refreshToday(2, bStart)).count, 0);
+    expect(source.calls, isEmpty);
+    expect((await service.refreshToday(2, bEnd)).count, 600);
+    expect((await service.refreshToday(1, end)).count, 1400);
+    expect((await service.refreshToday(1, end)).count, 1400);
+    expect((await repo.getDay(2, '2026-12-04'))!.count, 600);
+    const balance = ResourceSnapshot(balance: 0, earnTotal: 0, spentTotal: 0,
+      stepsPerResource: 100, version: 0, days: {});
+    expect(balance.displayBalance(await repo.getAllDays(1)), 14);
+    expect(balance.displayBalance(await repo.getAllDays(2)), 6);
+  });
+  test('Cross-midnight ownership restores history even without an existing daily row', () async {
+    final start = DateTime(2026, 12, 3, 23);
+    final midnight = DateTime(2026, 12, 4);
+    attribution.periods..clear()..add((1, start, null));
+    source.resolve = (a, b) => a == start && b == midnight ? 750 : 250;
+    expect(await service.restorePreviousDays(1, now), isTrue);
+    expect((await repo.getDay(1, '2026-12-03'))!.count, 750);
+    expect((await service.refreshToday(1, now)).count, 250);
+    expect(source.calls, [(start, midnight), (midnight, now)]);
+  });
+  test('Pre-migration steps are kept but never read again from Health Connect', () async {
+    final cutover = DateTime(2026, 12, 4, 11);
+    attribution.periods..clear()..add((1, cutover, null));
+    attribution.legacy[(1, '2026-12-04')] = 1000;
+    await repo.save(record('2026-12-04', count: 1000));
+    source.count = 200;
+    expect((await service.refreshToday(1, now)).count, 1200);
+    expect((await service.refreshToday(1, now)).count, 1200);
+    expect(source.calls, [(cutover, now), (cutover, now)]);
+  });
+  test('A changed ownership window invalidates an in-flight read', () async {
+    source.onRead = () async {
+      attribution.periods..clear()..add((1, DateTime(2026, 12, 4), now.subtract(const Duration(minutes: 1))));
+    };
+    await expectLater(service.refreshToday(1, now), throwsStateError);
+    expect(repo.saves, 0);
+  });
+  test('Unowned days are not imported, even if the device has step data', () async {
+    attribution.periods..clear()..add((2, DateTime(2026, 12, 1), null));
+    expect(await service.restorePreviousDays(1, now), isTrue);
+    expect(source.calls, isEmpty);
+    expect((await service.refreshToday(1, now)).count, 0);
+    expect(source.calls, isEmpty);
+  });
+
 }

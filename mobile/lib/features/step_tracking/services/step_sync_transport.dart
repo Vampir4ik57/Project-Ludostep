@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/daily_steps.dart';
+import '../../resources/models/resource_snapshot.dart';
 import 'step_sync_service.dart';
 
 /// Read-only snapshot of the existing authenticated session. Background work
@@ -131,6 +132,13 @@ class StepSyncTransport {
       throw const StepSyncException(stopBatch: false);
     }
     return StepSyncAck(date, count);
+  }
+
+  Future<ResourceSnapshot> resourceSnapshot() async {
+    if (!_verified) await _verifyOwner();
+    final json = await _request('GET', '/api/users/${session.userId}/resources/snapshot');
+    if (!await ownsSession(session.userId)) throw const StepSyncException();
+    return ResourceSnapshot.fromJson(json);
   }
 
   void close() => _client.close(force: true);

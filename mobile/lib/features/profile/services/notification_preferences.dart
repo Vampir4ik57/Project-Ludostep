@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../../../core/database/local_settings_cache.dart';
 
 /// Preferences for the notification categories shown in the profile.
 /// Values are stored separately for each signed-in account on this device.
@@ -61,12 +61,10 @@ class NotificationPreferencesStore {
   static final NotificationPreferencesStore instance =
       NotificationPreferencesStore._();
 
-  static const FlutterSecureStorage _storage = FlutterSecureStorage();
-
   String _keyForUser(int userId) => 'ludostep.preferences.notifications.$userId';
 
   Future<NotificationPreferences> load(int userId) async {
-    final raw = await _storage.read(key: _keyForUser(userId));
+    final raw = await LocalSettingsCache.instance.read(userId, _keyForUser(userId));
     if (raw == null || raw.isEmpty) {
       return const NotificationPreferences();
     }
@@ -84,9 +82,9 @@ class NotificationPreferencesStore {
   }
 
   Future<void> save(int userId, NotificationPreferences preferences) async {
-    await _storage.write(
-      key: _keyForUser(userId),
-      value: jsonEncode(preferences.toJson()),
+    await LocalSettingsCache.instance.write(
+      userId, _keyForUser(userId),
+      jsonEncode(preferences.toJson()),
     );
   }
 }

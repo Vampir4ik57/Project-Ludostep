@@ -253,7 +253,7 @@ class _AuthScreenState extends State<AuthScreen>
           password: _loginPasswordController.text,
         );
 
-        final restored = await ApiClient.instance.restoreSession();
+        final restored = await ApiClient.instance.restoreSession(allowOffline: false);
         if (restored == null)
         {
           throw const ApiException(

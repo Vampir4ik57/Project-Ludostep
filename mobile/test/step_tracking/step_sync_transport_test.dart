@@ -38,6 +38,9 @@ void main() {
         } else {
           request.response.write(jsonEncode({'id': wrongOwner ? 8 : 7}));
         }
+      } else if (request.uri.path == '/api/users/7/resources/snapshot') {
+        request.response.write(jsonEncode({'balance': 100, 'earnTotal': 120,
+          'spentTotal': 20, 'stepsPerResource': 100, 'version': 3, 'days': []}));
       } else if (request.method == 'GET') {
         if (rotateCookie) request.response.cookies.add(Cookie('JSESSIONID', 'new-anonymous'));
         request.response.write(jsonEncode({'token': 'csrf-value', 'headerName': 'X-CSRF-TOKEN'}));
@@ -105,6 +108,13 @@ void main() {
     owner = false;
     await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
     expect(requests, isEmpty);
+  });
+  test('balance snapshot reuses the authenticated transport without a CSRF GET', () async {
+    final result = await transport.resourceSnapshot();
+    expect(result.balance, 100);
+    expect(result.version, 3);
+    expect(requests.map((r) => r['path']), ['/api/users/7', '/api/users/7/resources/snapshot']);
+    expect(requests.map((r) => r['cookie']), everyElement('JSESSIONID=session-7'));
   });
   test('a different account cannot be sent with this cookie', () async {
     final other = DailySteps(userId: 8, date: day.date, count: day.count,
