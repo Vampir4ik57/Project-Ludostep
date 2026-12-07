@@ -22,6 +22,7 @@ import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
 import '../../inventory/screens/inventory_screen.dart';
+import '../../resources/repositories/resource_cache.dart';
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -89,6 +90,7 @@ class _HomeScreenState extends State<HomeScreen>
   String? _lastStepHistoryDate;
   int? _lastStepHistoryUser;
   int _stepsToday = 0;
+  int _resourceBalance = 0;
   bool _isLoadingSteps = true;
   String? _stepsError;
 
@@ -792,17 +794,56 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
 
-    await Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        opaque: false,
-        barrierColor: Colors.black54,
-        barrierDismissible: false,
-        pageBuilder: (context, animation, secondaryAnimation) => InventoryScreen(userId: userId),
-      ),
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Закрыть инвентарь',
+      barrierColor: Colors.black.withValues(alpha: 0.62),
+      transitionDuration: const Duration(milliseconds: 550),
+      pageBuilder: (dialogContext, animation, secondaryAnimation)
+      {
+        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final safePadding = MediaQuery.paddingOf(dialogContext);
+        final panelWidth = math.min(screenSize.width * 0.89, 430.0);
+        final panelHeight = screenSize.height - safePadding.vertical - 16;
+
+        return SafeArea(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 7, top: 8, bottom: 8),
+              child: SizedBox(
+                width: panelWidth,
+                height: panelHeight,
+                child: InventoryScreen(userId: userId),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, child)
+      {
+        final curvedAnimation = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+
+        return FadeTransition(
+          opacity: curvedAnimation,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(-0.24, 0),
+              end: Offset.zero,
+            ).animate(curvedAnimation),
+            child: child,
+          ),
+        );
+      },
     );
+
+    // Refresh the tasks tab only if the same account is still active.
     if (mounted && ApiClient.instance.currentUser?.id == userId) {
-      await _refreshDisplayedResource(userId);
-      if (mounted) setState(() => _tasksRevision++);
+      setState(() => _tasksRevision++);
     }
   }
 
@@ -2369,10 +2410,6 @@ class _HomeCirclePauseScrollPhysics extends ClampingScrollPhysics {
   }
 }
 
-// ==============================================
-// COLLAPSING HEADER
-// ==============================================
-
 class _ResourceBalanceBadge extends StatelessWidget {
   const _ResourceBalanceBadge({required this.value});
   final String? value;
@@ -2399,6 +2436,10 @@ class _ResourceBalanceBadge extends StatelessWidget {
     ),
   );
 }
+
+// ==============================================
+// COLLAPSING HEADER
+// ==============================================
 
 class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
 {
