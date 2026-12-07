@@ -27,6 +27,13 @@ class _InventoryScreenState extends State<InventoryScreen> {
   bool _hasLoadError = false;
   int _loadRevision = 0;
 
+  // Pull-to-refresh is handled separately because the inventory content
+  // itself must not be scrollable.
+  double _pullDistance = 0;
+  bool _isPullRefreshing = false;
+  static const double _pullRefreshTrigger = 68;
+  static const double _maxPullDistance = 92;
+
   @override
   void initState() {
     super.initState();
@@ -109,6 +116,50 @@ class _InventoryScreenState extends State<InventoryScreen> {
         });
       }
     }
+  }
+
+  void _handlePullRefreshStart(DragStartDetails details) {
+    if (_isLoading || _busy || _isPullRefreshing) return;
+    setState(() => _pullDistance = 0);
+  }
+
+  void _handlePullRefreshUpdate(DragUpdateDetails details) {
+    if (_isLoading || _busy || _isPullRefreshing) return;
+
+    final nextDistance = (_pullDistance + details.delta.dy)
+        .clamp(0.0, _maxPullDistance)
+        .toDouble();
+    if (nextDistance != _pullDistance) {
+      setState(() => _pullDistance = nextDistance);
+    }
+  }
+
+  Future<void> _handlePullRefreshEnd(DragEndDetails details) async {
+    if (_isLoading || _busy || _isPullRefreshing) {
+      if (mounted && _pullDistance != 0) {
+        setState(() => _pullDistance = 0);
+      }
+      return;
+    }
+
+    final shouldRefresh = _pullDistance >= _pullRefreshTrigger;
+    setState(() {
+      _pullDistance = 0;
+      _isPullRefreshing = shouldRefresh;
+    });
+
+    if (!shouldRefresh) return;
+
+    try {
+      await _loadInventory();
+    } finally {
+      if (mounted) setState(() => _isPullRefreshing = false);
+    }
+  }
+
+  void _handlePullRefreshCancel() {
+    if (!mounted || _pullDistance == 0) return;
+    setState(() => _pullDistance = 0);
   }
 
   Future<void> _openModifier(InventoryModifierItem item) async {
@@ -247,15 +298,41 @@ class _InventoryScreenState extends State<InventoryScreen> {
                         color: InventoryPalette.border,
                       ),
                       Expanded(
-                        child: RefreshIndicator(
-                          color: InventoryPalette.mint,
-                          backgroundColor: InventoryPalette.surface,
-                          onRefresh: _loadInventory,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onVerticalDragStart: _handlePullRefreshStart,
+                          onVerticalDragUpdate: _handlePullRefreshUpdate,
+                          onVerticalDragEnd: _handlePullRefreshEnd,
+                          onVerticalDragCancel: _handlePullRefreshCancel,
                           child: SingleChildScrollView(
-                            physics: const AlwaysScrollableScrollPhysics(),
+                            physics: const NeverScrollableScrollPhysics(),
                             padding: const EdgeInsets.fromLTRB(13, 1, 13, 13),
                             child: Column(
                               children: [
+                                if (_pullDistance > 0 || _isPullRefreshing)
+                                  SizedBox(
+                                    height: _isPullRefreshing
+                                        ? 42
+                                        : _pullDistance.clamp(0.0, 64.0).toDouble(),
+                                    child: Center(
+                                      child: _isPullRefreshing
+                                          ? const SizedBox(
+                                              width: 20,
+                                              height: 20,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: InventoryPalette.mint,
+                                              ),
+                                            )
+                                          : Icon(
+                                              _pullDistance >= _pullRefreshTrigger
+                                                  ? Icons.refresh_rounded
+                                                  : Icons.south_rounded,
+                                              color: InventoryPalette.mint,
+                                              size: 20,
+                                            ),
+                                    ),
+                                  ),
                                 const SizedBox(height: 1),
                                 const Text(
                                   'РАСХОДУЕМЫЕ ПРЕДМЕТЫ',

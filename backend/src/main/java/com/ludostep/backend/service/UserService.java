@@ -38,18 +38,29 @@ public class UserService {
     @Transactional
     public User register(UserRegistrationRequest request) {
 
-        String displayName = request.displayName().trim();
+        String username = request.username().trim();
         String email = request.email().trim().toLowerCase(Locale.ROOT);
 
+        if (userRepository.existsByUsername(username)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Username is already taken"
+            );
+        }
+
         if (userRepository.existsByEmail(email)) {
-            throw new IllegalArgumentException(
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
                     "Email is already registered"
             );
         }
 
         User user = new User();
 
-        user.setDisplayName(displayName);
+        user.setUsername(username);
+        // displayName is intentionally not set during registration.
+        // The API returns username as the display-name fallback until the
+        // user chooses a separate display name in their profile.
         user.setEmail(email);
         user.setPasswordHash(
                 passwordEncoder.encode(request.password())
@@ -85,13 +96,23 @@ public class UserService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "User not found"));
 
-        String displayName = request.displayName().trim();
+        String username = request.username().trim();
+        String displayName = request.displayName() == null
+                ? null
+                : request.displayName().trim();
+        if (displayName != null && displayName.isEmpty()) {
+            displayName = null;
+        }
         String email = request.email().trim().toLowerCase(Locale.ROOT);
 
+        if (userRepository.existsByUsernameAndIdNot(username, id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Username is already taken");
+        }
         if (userRepository.existsByEmailAndIdNot(email, id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email is already registered");
         }
 
+        user.setUsername(username);
         user.setDisplayName(displayName);
         user.setEmail(email);
         return userRepository.save(user);

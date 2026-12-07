@@ -28,16 +28,19 @@ class AccountManagementServiceTest {
     @Test
     void updateAccountTrimsFieldsAndNormalizesEmail() {
         User user = new User();
+        user.setUsername("old-user");
         user.setDisplayName("Old name");
         user.setEmail("old@example.com");
         when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+        when(userRepository.existsByUsernameAndIdNot("new-user", 7L)).thenReturn(false);
         when(userRepository.existsByEmailAndIdNot("new@example.com", 7L)).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         User updated = userService.updateAccount(7L, new UpdateAccountRequest(
-                "  New Display  ", " NEW@EXAMPLE.COM "
+                "  new-user  ", "  New Display  ", " NEW@EXAMPLE.COM "
         ));
 
+        assertEquals("new-user", updated.getUsername());
         assertEquals("New Display", updated.getDisplayName());
         assertEquals("new@example.com", updated.getEmail());
         verify(userRepository).save(user);
@@ -46,12 +49,14 @@ class AccountManagementServiceTest {
     @Test
     void updateAccountRejectsTakenEmail() {
         User user = new User();
+        user.setUsername("old-user");
         when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+        when(userRepository.existsByUsernameAndIdNot("new-user", 7L)).thenReturn(false);
         when(userRepository.existsByEmailAndIdNot("new@example.com", 7L)).thenReturn(true);
 
         ResponseStatusException exception = assertThrows(ResponseStatusException.class, () ->
                 userService.updateAccount(7L, new UpdateAccountRequest(
-                        "Display", "new@example.com"
+                        "new-user", "Display", "new@example.com"
                 ))
         );
 

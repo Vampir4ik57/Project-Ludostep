@@ -64,13 +64,15 @@ class UserServiceTest {
     @Test
     void register_shouldSaveUser_whenDataIsValid() {
         UserRegistrationRequest request = new UserRegistrationRequest(
-                "Test User",
+                "test-user",
                 "test@example.com",
                 "password123",
                 null,
                 null
         );
 
+        when(userRepository.existsByUsername("test-user"))
+                .thenReturn(false);
         when(userRepository.existsByEmail("test@example.com"))
                 .thenReturn(false);
 
@@ -82,7 +84,8 @@ class UserServiceTest {
 
         User result = userService.register(request);
 
-        assertEquals("Test User", result.getDisplayName());
+        assertEquals("test-user", result.getUsername());
+        assertNull(result.getDisplayName());
         assertEquals("test@example.com", result.getEmail());
         assertEquals("bcrypt-hash", result.getPasswordHash());
 
@@ -93,20 +96,23 @@ class UserServiceTest {
     @Test
     void register_shouldThrowException_whenEmailAlreadyExists() {
         UserRegistrationRequest request = new UserRegistrationRequest(
-                "Another User",
+                "another-user",
                 "test@example.com",
                 "password123",
                 null,
                 null
         );
 
+        when(userRepository.existsByUsername("another-user"))
+                .thenReturn(false);
         when(userRepository.existsByEmail("test@example.com"))
                 .thenReturn(true);
 
-        assertThrows(
-                IllegalArgumentException.class,
+        org.springframework.web.server.ResponseStatusException exception = assertThrows(
+                org.springframework.web.server.ResponseStatusException.class,
                 () -> userService.register(request)
         );
+        assertEquals(409, exception.getStatusCode().value());
 
         verify(userRepository, never()).save(any(User.class));
         verify(passwordEncoder, never()).encode(anyString());

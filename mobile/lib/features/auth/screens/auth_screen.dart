@@ -28,7 +28,7 @@ class _AuthScreenState extends State<AuthScreen>
       GlobalKey<FormState>();
 
   // Контроллеры регистрации.
-  final TextEditingController _displayNameController =
+  final TextEditingController _usernameController =
       TextEditingController();
 
   final TextEditingController _emailController =
@@ -88,7 +88,7 @@ class _AuthScreenState extends State<AuthScreen>
   {
     _modeController.dispose();
 
-    _displayNameController.dispose();
+    _usernameController.dispose();
     _emailController.dispose();
     _registerPasswordController.dispose();
     _confirmPasswordController.dispose();
@@ -239,7 +239,7 @@ class _AuthScreenState extends State<AuthScreen>
       if (_isRegistering)
       {
         final user = await ApiClient.instance.registerAndLogin(
-          displayName: _displayNameController.text,
+          username: _usernameController.text.trim(),
           email: _emailController.text,
           password: _registerPasswordController.text,
         );
@@ -253,7 +253,7 @@ class _AuthScreenState extends State<AuthScreen>
           password: _loginPasswordController.text,
         );
 
-        final restored = await ApiClient.instance.restoreSession(allowOffline: false);
+        final restored = await ApiClient.instance.restoreSession();
         if (restored == null)
         {
           throw const ApiException(
@@ -369,19 +369,19 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
-  // Поле отображаемого имени при регистрации.
-  Widget _buildDisplayNameField()
+  // Обязательное уникальное имя пользователя при регистрации.
+  Widget _buildUsernameField()
   {
     return TextFormField(
-      controller: _displayNameController,
+      controller: _usernameController,
 
       keyboardType: TextInputType.text,
       textInputAction: TextInputAction.next,
       textCapitalization: TextCapitalization.none,
 
       decoration: _inputDecoration(
-        'Имя',
-        'Введите отображаемое имя',
+        'Логин',
+        'Придумайте уникальный логин',
         Icons.person_outline,
       ),
 
@@ -389,7 +389,12 @@ class _AuthScreenState extends State<AuthScreen>
       {
         if (value == null || value.trim().isEmpty)
         {
-          return 'Введите имя';
+          return 'Введите логин';
+        }
+
+        if (value.trim().length < 3)
+        {
+          return 'Минимум 3 символа';
         }
 
         if (value.trim().length > 50)
@@ -614,7 +619,7 @@ class _AuthScreenState extends State<AuthScreen>
         crossAxisAlignment: CrossAxisAlignment.stretch,
 
         children: [
-          _buildDisplayNameField(),
+          _buildUsernameField(),
 
           const SizedBox(height: 16),
 

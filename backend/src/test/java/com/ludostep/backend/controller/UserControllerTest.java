@@ -32,6 +32,7 @@ class UserControllerTest {
     @Test
     void getUserById_shouldReturnUser_whenUserExists() throws Exception {
         User user = new User();
+        user.setUsername("test-user");
         user.setDisplayName("TestUser");
         user.setEmail("test@example.com");
 
@@ -43,6 +44,30 @@ class UserControllerTest {
                 .andExpect(jsonPath("$.displayName").value("TestUser"))
                 .andExpect(jsonPath("$.email").value("test@example.com"))
                 .andExpect(jsonPath("$.passwordHash").doesNotExist());
+    }
+
+    @Test
+    void registrationAcceptsUsernameWithoutDisplayName() throws Exception {
+        org.mockito.Mockito.when(userService.register(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation -> {
+                    var request = invocation.getArgument(
+                            0,
+                            com.ludostep.backend.dto.UserRegistrationRequest.class
+                    );
+                    User user = new User();
+                    user.setUsername(request.username());
+                    user.setEmail(request.email());
+                    user.setDisplayName(null);
+                    return user;
+                });
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/users")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-player\",\"email\":\"new@example.com\",\"password\":\"password123\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.username").value("new-player"))
+                .andExpect(jsonPath("$.displayName").value("new-player"));
     }
 
     @Test

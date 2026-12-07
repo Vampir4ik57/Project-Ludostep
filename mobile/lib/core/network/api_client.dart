@@ -142,7 +142,7 @@ class ApiClient {
   /// Backend разделяет регистрацию и авторизацию на два endpoint,
   /// поэтому после успешной регистрации отправляется отдельный запрос входа.
   Future<LudoUser> registerAndLogin({
-    required String displayName,
+    required String username,
     required String email,
     required String password,
   }) async {
@@ -153,7 +153,7 @@ class ApiClient {
       path: '/api/users',
       withCsrf: true,
       body: <String, dynamic>{
-        'displayName': displayName.trim(),
+        'username': username.trim(),
         'email': email.trim(),
         'password': password,
         'birthDate': null,

@@ -28,11 +28,12 @@ class UserValidationAdditionalTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
-            "{\"displayName\":\"\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"not-an-email\",\"password\":\"password123\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"short\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"birthDate\":\"2999-01-01\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"gender\":\"other\"}"
+            "{\"username\":\"\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
+            "{\"username\":\"ab\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
+            "{\"username\":\"Alice\",\"email\":\"not-an-email\",\"password\":\"password123\"}",
+            "{\"username\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"short\"}",
+            "{\"username\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"birthDate\":\"2999-01-01\"}",
+            "{\"username\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"gender\":\"other\"}"
     })
     void registrationRejectsInvalidInput(String body) throws Exception {
         mockMvc.perform(post("/api/users").with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
