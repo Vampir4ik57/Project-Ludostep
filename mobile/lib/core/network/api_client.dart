@@ -834,6 +834,43 @@ class ApiClient {
     }
   }
 
+  Future<Map<String, dynamic>> getResourceSnapshot(int userId) async {
+    _requireOnline(userId);
+    return _request(method: 'GET', path: '/api/users/$userId/resources/snapshot');
+  }
+
+  Future<Map<String, dynamic>> getBonusInventory(int userId) async {
+    _requireOnline(userId);
+    return _request(method: 'GET', path: '/api/users/$userId/bonuses');
+  }
+
+  Future<Map<String, dynamic>> previewBonus(int userId, int bonusId, String startDate) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    return _request(method: 'POST', path: '/api/users/$userId/bonuses/$bonusId/preview',
+      withCsrf: true, body: {'startDate': startDate});
+  }
+
+  Future<Map<String, dynamic>> activateBonus(int userId, int bonusId,
+      String startDate, String operationId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    try {
+      await _ensureCsrfToken();
+    } on ApiException catch (error) {
+      // A failure of the CSRF request says nothing about a previous activation
+      // with this UUID. Do not expose it as a definitive activation rejection.
+      throw ApiException(error.message, isNetworkFailure: error.isNetworkFailure);
+    }
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    return _request(method: 'POST', path: '/api/users/$userId/bonuses/$bonusId/activate',
+      withCsrf: true, body: {'startDate': startDate, 'operationId': operationId});
+  }
+
   Future<void> _ensureCsrfToken() async {
     if (_csrfToken == null || _csrfToken!.isEmpty) {
       await _refreshCsrfToken();

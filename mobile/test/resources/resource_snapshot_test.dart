@@ -62,4 +62,29 @@ void main() {
       credited(5000, 50).toJson(), credited(5000, 50).toJson(),
     ]}), throwsFormatException);
   });
+  test('scheduled multiplier applies on a new offline day without a server step row', () {
+    final server = ResourceSnapshot.fromJson({...snapshot().toJson(), 'multipliers': [
+      {'stepDate': date, 'multiplierHundredths': 150},
+      {'stepDate': next, 'multiplierHundredths': 200},
+    ]});
+    expect(server.displayBalance([day(8550), day(50, date: next)]), 1129);
+    expect(ResourceSnapshot.fromJson(server.toJson()).multipliers, server.multipliers);
+  });
+  test('credited multiplied resource is not counted twice', () {
+    final server = ResourceSnapshot(balance: 128, earnTotal: 128, spentTotal: 0,
+      stepsPerResource: 100, version: 2, multipliers: {date: 150}, days: {
+        date: const ResourceDay(stepDate: date, stepCount: 8550, exchangeRate: 100,
+          multiplierHundredths: 150, creditedResource: 128),
+      });
+    expect(server.displayBalance([day(8550)]), 128);
+    expect(server.displayBalance([day(8600)]), 129);
+  });
+  test('legacy cached snapshots without multipliers remain readable', () {
+    final legacy = snapshot().toJson()..remove('multipliers');
+    expect(ResourceSnapshot.fromJson(legacy).multipliers, isEmpty);
+    expect(() => ResourceSnapshot.fromJson({...legacy, 'multipliers': [
+      {'stepDate': date, 'multiplierHundredths': 999},
+    ]}), throwsFormatException);
+  });
+
 }

@@ -39,7 +39,7 @@ class ResourceDay {
 class ResourceSnapshot {
   const ResourceSnapshot({required this.balance, required this.earnTotal,
     required this.spentTotal, required this.stepsPerResource,
-    required this.version, required this.days});
+    required this.version, required this.days, this.multipliers = const {}});
 
   final int balance;
   final int earnTotal;
@@ -47,6 +47,7 @@ class ResourceSnapshot {
   final int stepsPerResource;
   final int version;
   final Map<String, ResourceDay> days;
+  final Map<String, int> multipliers;
 
   factory ResourceSnapshot.fromJson(Map<String, dynamic> json) {
     int readInt(String key, {int minimum = 0}) {
@@ -65,15 +66,32 @@ class ResourceSnapshot {
       if (days.containsKey(day.stepDate)) throw const FormatException('Duplicate resource day');
       days[day.stepDate] = day;
     }
+    final multipliers = <String, int>{};
+    final schedules = json['multipliers'] ?? const [];
+    if (schedules is! List) throw const FormatException('Invalid multipliers');
+    for (final raw in schedules) {
+      if (raw is! Map<String, dynamic>) throw const FormatException('Invalid multiplier');
+      final date = raw['stepDate'];
+      final factor = raw['multiplierHundredths'];
+      if (date is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) ||
+          factor is! int || ![150, 200].contains(factor) || multipliers.containsKey(date)) {
+        throw const FormatException('Invalid multiplier');
+      }
+      multipliers[date] = factor;
+    }
     return ResourceSnapshot(balance: readInt('balance'), earnTotal: readInt('earnTotal'),
       spentTotal: readInt('spentTotal'), stepsPerResource: readInt('stepsPerResource', minimum: 1),
-      version: readInt('version'), days: Map<String, ResourceDay>.unmodifiable(days));
+      version: readInt('version'), days: Map<String, ResourceDay>.unmodifiable(days),
+      multipliers: Map<String, int>.unmodifiable(multipliers));
   }
 
   Map<String, dynamic> toJson() => {
     'balance': balance, 'earnTotal': earnTotal, 'spentTotal': spentTotal,
     'stepsPerResource': stepsPerResource, 'version': version,
     'days': days.values.map((day) => day.toJson()).toList(),
+    'multipliers': multipliers.entries.map((entry) => {
+      'stepDate': entry.key, 'multiplierHundredths': entry.value,
+    }).toList(),
   };
 
   // Exact integer arithmetic, with one rounding per calendar day.
@@ -94,7 +112,7 @@ class ResourceSnapshot {
       return 0;
     }
     final expected = calculate(local.count, server?.exchangeRate ?? stepsPerResource,
-      multiplierHundredths: server?.multiplierHundredths ?? 100);
+      multiplierHundredths: server?.multiplierHundredths ?? multipliers[local.date] ?? 100);
     final difference = expected - (server?.creditedResource ?? 0);
     return difference > 0 ? difference : 0;
   }

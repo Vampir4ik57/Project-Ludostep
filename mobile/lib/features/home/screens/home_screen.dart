@@ -899,18 +899,17 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => InventoryScreen(
-          userId: userId,
-          onNavigateToTab: _selectTab,
-          onSettingsPressed: () { unawaited(_showProfilePanel()); },
-        ),
+      PageRouteBuilder<void>(
+        opaque: false,
+        barrierColor: Colors.black54,
+        barrierDismissible: false,
+        pageBuilder: (context, animation, secondaryAnimation) => InventoryScreen(userId: userId),
       ),
     );
-
-    // Recreate the tasks tab after returning so its wallet reflects any item
-    // that was consumed or assigned in the inventory.
-    if (mounted) setState(() => _tasksRevision++);
+    if (mounted && ApiClient.instance.currentUser?.id == userId) {
+      await _refreshDisplayedResource(userId);
+      if (mounted) setState(() => _tasksRevision++);
+    }
   }
 
   void _selectTab(int index)
@@ -1795,6 +1794,7 @@ class _HomeScreenState extends State<HomeScreen>
                 userId: userId,
                 stepsToday: _stepsToday,
                 dailyGoal: _dailyGoal,
+                resourceBalance: _resourceBalance,
                 onInventoryPressed: _openInventory,
                 onProfilePressed: () {
                   _showProfilePanel();
@@ -2525,7 +2525,7 @@ class _ResourceBalanceBadge extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.monetization_on_rounded, color: _HomeColors.amber, size: 18),
+          Image.asset('assets/shared/resource_coins.png', width: 22, height: 22, fit: BoxFit.contain),
           const SizedBox(width: 6),
           Text(value ?? '…', style: const TextStyle(
             color: _HomeColors.text, fontSize: 14, fontWeight: FontWeight.w700)),

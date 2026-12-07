@@ -2,31 +2,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/network/api_client.dart';
 
-import '../../step_tracking/models/daily_steps.dart';
-import '../../step_tracking/repositories/step_repository.dart';
-import '../../tasks/services/task_rewards_store.dart';
+import '../models/bonus_inventory.dart';
+import '../repositories/bonus_cache.dart';
+import '../services/bonus_inventory_service.dart';
 
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({
     super.key,
     required this.userId,
-    required this.onNavigateToTab,
-    required this.onSettingsPressed,
   });
 
   final int userId;
-  final ValueChanged<int> onNavigateToTab;
-  final VoidCallback onSettingsPressed;
 
   @override
   State<InventoryScreen> createState() => _InventoryScreenState();
 }
 
 class _InventoryScreenState extends State<InventoryScreen> {
-  TaskRewardWallet _wallet = const TaskRewardWallet();
+  BonusInventory? _inventory;
+  BonusRequest? _pending;
+  bool _busy = false;
+  final _service = BonusInventoryService.instance;
   bool _isLoading = true;
   bool _hasLoadError = false;
-  double _journeyDistanceKm = 0;
   int _loadRevision = 0;
 
   @override
@@ -38,7 +36,11 @@ class _InventoryScreenState extends State<InventoryScreen> {
   @override
   void didUpdateWidget(covariant InventoryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.userId != widget.userId) _loadInventory();
+    if (oldWidget.userId != widget.userId) {
+      _inventory = null;
+      _pending = null;
+      _loadInventory();
+    }
   }
 
   Future<void> _loadInventory() async {
@@ -50,57 +52,90 @@ class _InventoryScreenState extends State<InventoryScreen> {
       });
     }
 
+    final userId = widget.userId;
+    bool current() => mounted && revision == _loadRevision && widget.userId == userId;
     try {
-      final walletFuture = TaskRewardsStore.instance.load(widget.userId);
-      final historyFuture = StepRepository.instance.getAllDays(widget.userId);
-      final results = await Future.wait<Object>([walletFuture, historyFuture]);
-      if (!mounted || revision != _loadRevision) return;
-
-      final wallet = results[0] as TaskRewardWallet;
-      final days = results[1] as List<DailySteps>;
-      final totalSteps = days.fold<int>(0, (sum, day) => sum + day.count);
+      final cached = await BonusCache.instance.read(userId);
+      final pending = await BonusCache.instance.pending(userId);
+      if (!current()) return;
+      if (ApiClient.instance.currentUser?.id != userId) {
+        setState(() { _inventory = null; _pending = null; _isLoading = false; _hasLoadError = true; });
+        return;
+      }
       setState(() {
-        _wallet = wallet;
-        _journeyDistanceKm = totalSteps / 1200;
-        _isLoading = false;
+        _inventory = cached;
+        _pending = pending;
       });
-    } catch (error, stackTrace) {
-      debugPrint('Inventory loading error: $error');
-      debugPrintStack(stackTrace: stackTrace);
-      if (!mounted || revision != _loadRevision) return;
-      setState(() {
-        _isLoading = false;
-        _hasLoadError = true;
-      });
+      final fresh = await _service.refresh(userId);
+      final remaining = await BonusCache.instance.pending(userId);
+      if (!current()) return;
+      setState(() { _inventory = fresh; _pending = remaining; _isLoading = false; });
+    } catch (error) {
+      if (!current()) return;
+      if (ApiClient.instance.currentUser?.id != userId) {
+        setState(() { _inventory = null; _pending = null; _isLoading = false; _hasLoadError = true; });
+        return;
+      }
+      try {
+        final cached = await BonusCache.instance.read(userId);
+        final pending = await BonusCache.instance.pending(userId);
+        if (current()) setState(() { _inventory = cached; _pending = pending; });
+      } catch (_) { /* Keep the last readable snapshot. */ }
+      if (current()) setState(() { _isLoading = false; _hasLoadError = true; });
     }
   }
 
   Future<void> _openModifier(InventoryModifierItem item) async {
-    if (_wallet.itemCount(item.id) <= 0) {
-      _showMessage('Предмет пока не получен. Его можно заработать в заданиях.');
-      return;
-    }
-
-    final online = await ApiClient.instance.verifyOnline(widget.userId);
-    if (!mounted) return;
-    if (!online) {
-      _showMessage('Для назначения множителя необходимо подключение к серверу.');
-      return;
-    }
-    final assigned = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      barrierColor: Colors.black.withValues(alpha: 0.72),
-      builder: (dialogContext) => _ModifierAssignmentDialog(
-        userId: widget.userId,
-        item: item,
-        wallet: _wallet,
-      ),
-    );
-
-    if (assigned == true) {
+    if (_busy || _isLoading) return;
+    final userId = widget.userId;
+    setState(() => _busy = true);
+    try {
+      final pending = await BonusCache.instance.pending(userId);
+      if (!mounted || widget.userId != userId) return;
+      if (pending != null) {
+        setState(() => _pending = pending);
+        _showMessage('Сначала проверьте результат предыдущего назначения.');
+        return;
+      }
+      final inventory = await _service.refresh(userId);
+      if (!mounted || widget.userId != userId) return;
+      setState(() { _inventory = inventory; _hasLoadError = false; });
+      final owned = inventory.byCode(item.id);
+      if (owned == null || owned.quantity <= 0) {
+        _showMessage('Предмет пока не получен.');
+        return;
+      }
+      final assigned = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        barrierColor: Colors.black.withValues(alpha: 0.72),
+        builder: (_) => _ModifierAssignmentDialog(userId: userId, item: item.withServer(owned),
+          inventory: inventory, bonusId: owned.id),
+      );
+      if (!mounted || widget.userId != userId) return;
       await _loadInventory();
-      if (mounted) _showMessage('Модификатор назначен. Отменить назначение нельзя.');
+      if (assigned == true && mounted) _showMessage('Модификатор назначен. Отменить назначение нельзя.');
+    } catch (error) {
+      if (mounted && widget.userId == userId) {
+        _showMessage(error is ApiException ? error.message : 'Не удалось обновить инвентарь.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _retryPending() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final userId = widget.userId;
+    try {
+      await _service.retry(userId);
+      if (mounted && widget.userId == userId) _showMessage('Назначение подтверждено.');
+    } catch (error) {
+      if (mounted && widget.userId == userId) _showMessage(error is ApiException ? error.message : 'Не удалось проверить назначение.');
+    } finally {
+      if (mounted && widget.userId == userId) await _loadInventory();
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -125,16 +160,6 @@ class _InventoryScreenState extends State<InventoryScreen> {
       );
   }
 
-  void _navigate(int index) {
-    Navigator.of(context).pop();
-    widget.onNavigateToTab(index);
-  }
-
-  void _openSettings() {
-    Navigator.of(context).pop();
-    widget.onSettingsPressed();
-  }
-
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -147,10 +172,16 @@ class _InventoryScreenState extends State<InventoryScreen> {
         systemNavigationBarDividerColor: Colors.transparent,
       ),
       child: Scaffold(
-        backgroundColor: InventoryPalette.background,
+        backgroundColor: Colors.transparent,
         body: SafeArea(
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(9, 7, 9, 7),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: FractionallySizedBox(
+              heightFactor: .84,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Container(
+            margin: const EdgeInsets.fromLTRB(9, 12, 9, 8),
             decoration: BoxDecoration(
               color: InventoryPalette.panel,
               borderRadius: BorderRadius.circular(26),
@@ -166,6 +197,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
             child: Column(
               children: [
                 _buildHeader(),
+                const Divider(height: 1, indent: 18, endIndent: 18, color: InventoryPalette.border),
                 Expanded(
                   child: RefreshIndicator(
                     color: InventoryPalette.mint,
@@ -198,7 +230,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
                             ),
                           ),
                           const SizedBox(height: 14),
-                          if (_isLoading && _wallet.walkMultipliers == 0 && _wallet.freezes == 0)
+                          if (_isLoading && _inventory == null)
                             const Padding(
                               padding: EdgeInsets.symmetric(vertical: 22),
                               child: CircularProgressIndicator(
@@ -215,18 +247,24 @@ class _InventoryScreenState extends State<InventoryScreen> {
                             const SizedBox(height: 8),
                             _InfoPanel(
                               icon: Icons.help_outline_rounded,
-                              message: 'Не удалось обновить инвентарь. Потяни экран вниз, чтобы повторить загрузку.',
+                              message: _inventory == null ? 'Инвентарь ещё не загружен. Подключитесь к серверу.' : 'Показаны сохранённые данные. Для назначения требуется сервер.',
                             ),
                           ],
-                          const SizedBox(height: 18),
+                          const SizedBox(height: 12),
+                          const Divider(color: InventoryPalette.border),
+                          if (_pending != null) ...[
+                            const _InfoPanel(icon: Icons.info_outline,
+                              message: 'Результат предыдущего назначения неизвестен. Повторное подтверждение может завершить ранее начатое назначение.'),
+                            TextButton(onPressed: _busy ? null : _retryPending,
+                              child: const Text('Повторить подтверждение')),
+                          ],
                           _buildActivatedSection(),
                           const SizedBox(height: 13),
                           const _InfoPanel(
                             icon: Icons.help_outline_rounded,
                             message: 'Модификаторы назначаются на сегодня или завтра. После подтверждения отменить назначение нельзя.',
                           ),
-                          const SizedBox(height: 13),
-                          _buildNextRewardFooter(),
+
                         ],
                       ),
                     ),
@@ -235,8 +273,10 @@ class _InventoryScreenState extends State<InventoryScreen> {
               ],
             ),
           ),
+              ),
+            ),
+          ),
         ),
-        bottomNavigationBar: _buildBottomNavigation(),
       ),
     );
   }
@@ -247,11 +287,11 @@ class _InventoryScreenState extends State<InventoryScreen> {
       child: SizedBox(
         height: 39,
         child: Stack(
-          alignment: Alignment.center,
+          alignment: Alignment.centerLeft,
           children: [
             const Text(
               'ИНВЕНТАРЬ',
-              textAlign: TextAlign.center,
+              textAlign: TextAlign.left,
               style: TextStyle(
                 color: InventoryPalette.text,
                 fontSize: 18,
@@ -298,10 +338,10 @@ class _InventoryScreenState extends State<InventoryScreen> {
             for (final item in items)
               SizedBox(
                 width: cardWidth,
-                height: 151,
+                height: cardWidth.clamp(120.0, 153.0).toDouble() + (MediaQuery.textScalerOf(context).scale(30) - 30).clamp(0, 90).toDouble(),
                 child: _ModifierInventoryCard(
-                  item: item,
-                  count: _isLoading ? 0 : _wallet.itemCount(item.id),
+                  item: item.withServer(_inventory?.byCode(item.id)),
+                  count: _inventory?.count(item.id),
                   onTap: () => _openModifier(item),
                 ),
               ),
@@ -312,30 +352,24 @@ class _InventoryScreenState extends State<InventoryScreen> {
   }
 
   Widget _buildFreezeCard() {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = (constraints.maxWidth - 16) / 3;
-        return Align(
-          alignment: Alignment.center,
-          child: SizedBox(
-            width: width,
-            height: 151,
-            child: _FreezeInventoryCard(
-              count: _isLoading ? 0 : _wallet.freezes,
-              onTap: _showFreezeInfo,
-            ),
-          ),
-        );
-      },
-    );
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = (constraints.maxWidth - 16) / 3;
+      final height = width.clamp(120.0, 153.0).toDouble() + (MediaQuery.textScalerOf(context).scale(30) - 30).clamp(0, 90).toDouble();
+      Widget empty() => Container(width: width, height: height,
+        decoration: BoxDecoration(color: InventoryPalette.background,
+          borderRadius: BorderRadius.circular(15), border: Border.all(color: InventoryPalette.border.withValues(alpha: .35))));
+      return Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        empty(),
+        SizedBox(width: width, height: height, child: _FreezeInventoryCard(
+          count: _inventory?.freezes, onTap: _showFreezeInfo)),
+        empty(),
+      ]);
+    });
   }
 
   Widget _buildActivatedSection() {
-    final today = _dateOnly(DateTime.now());
-    final schedules = _wallet.scheduledModifiers
-        .where((modifier) => !modifier.endDate.isBefore(today))
-        .toList()
-      ..sort((a, b) => a.startDate.compareTo(b.startDate));
+    final inventory = _inventory;
+    final schedules = inventory == null ? <BonusActivation>[] : inventory.current(inventory.today());
 
     return Column(
       children: [
@@ -351,7 +385,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
         ),
         const SizedBox(height: 5),
         const Text(
-          'Модификаторы назначаются на будущие дни',
+          'Действующие и запланированные множители',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: InventoryPalette.secondary,
@@ -368,10 +402,10 @@ class _InventoryScreenState extends State<InventoryScreen> {
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: InventoryPalette.border.withValues(alpha: 0.65)),
             ),
-            child: const Text(
-              'Пока нет назначенных модификаторов',
+            child: Text(
+              inventory == null ? 'История назначений ещё не загружена' : 'Пока нет назначенных модификаторов',
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 color: InventoryPalette.muted,
                 fontSize: 10,
               ),
@@ -386,115 +420,6 @@ class _InventoryScreenState extends State<InventoryScreen> {
     );
   }
 
-  Widget _buildNextRewardFooter() {
-    const milestoneKm = 78.0;
-    final progress = (_journeyDistanceKm / milestoneKm).clamp(0.0, 1.0).toDouble();
-    final distanceLabel = _journeyDistanceKm.toStringAsFixed(1).replaceAll('.', ',');
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: InventoryPalette.surface,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: InventoryPalette.border.withValues(alpha: 0.75)),
-      ),
-      child: Row(
-        children: [
-          const _ChestQuestionIcon(),
-          const SizedBox(width: 11),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Следующая награда',
-                  style: TextStyle(
-                    color: InventoryPalette.secondary,
-                    fontSize: 9,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                const Text(
-                  'Сундук путешественника — отметка в 78 км',
-                  style: TextStyle(
-                    color: InventoryPalette.text,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
-                  child: LinearProgressIndicator(
-                    value: progress,
-                    minHeight: 4,
-                    backgroundColor: InventoryPalette.track,
-                    valueColor: const AlwaysStoppedAnimation<Color>(InventoryPalette.mint),
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '$distanceLabel / 78 км',
-                  style: const TextStyle(
-                    color: InventoryPalette.muted,
-                    fontSize: 8,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBottomNavigation() {
-    return SafeArea(
-      top: false,
-      child: Container(
-        height: 57,
-        margin: const EdgeInsets.fromLTRB(8, 2, 8, 6),
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        decoration: BoxDecoration(
-          color: InventoryPalette.navigation,
-          borderRadius: BorderRadius.circular(30),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
-        ),
-        child: Row(
-          children: [
-            _InventoryNavButton(
-              tooltip: 'Задания',
-              icon: Icons.error_outline_rounded,
-              onTap: () => _navigate(0),
-            ),
-            _InventoryNavButton(
-              tooltip: 'Настройки',
-              icon: Icons.settings_outlined,
-              onTap: _openSettings,
-            ),
-            _InventoryNavButton(
-              tooltip: 'Главная',
-              icon: Icons.home_rounded,
-              selected: true,
-              onTap: () => _navigate(2),
-            ),
-            _InventoryNavButton(
-              tooltip: 'Награды',
-              icon: Icons.star_outline_rounded,
-              onTap: () => _navigate(3),
-            ),
-            _InventoryNavButton(
-              tooltip: 'Карта',
-              icon: Icons.location_on_outlined,
-              onTap: () => _navigate(4),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  DateTime _dateOnly(DateTime value) => DateTime(value.year, value.month, value.day);
 }
 
 class InventoryModifierItem {
@@ -519,34 +444,45 @@ class InventoryModifierItem {
   String get multiplierLabel => multiplier == 1.5 ? '×1,5' : '×2';
   String get durationLabel => durationDays == 1 ? '1 день' : '$durationDays дня';
 
+  InventoryModifierItem withServer(OwnedBonus? owned) {
+    if (owned == null) return this;
+    final hex = owned.bonus['rarityColor'];
+    final color = hex is String && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(hex)
+        ? Color(0xFF000000 | int.parse(hex.substring(1), radix: 16)) : rarityColor;
+    return InventoryModifierItem(id: id, multiplier: owned.effectHundredths / 100,
+      durationDays: owned.durationDays, icon: icon, iconColor: iconColor,
+      rarity: (owned.bonus['rarity'] as String?)?.toLowerCase() ?? rarity,
+      rarityColor: color);
+  }
+
   static const catalog = <InventoryModifierItem>[
     InventoryModifierItem(
-      id: 'clover_1d', multiplier: 1.5, durationDays: 1,
+      id: 'MULTIPLIER_15_1D', multiplier: 1.5, durationDays: 1,
       icon: Icons.eco_rounded, iconColor: Color(0xFF72D79B),
       rarity: 'обычный', rarityColor: Color(0xFF9BAAA3),
     ),
     InventoryModifierItem(
-      id: 'clover_2d', multiplier: 1.5, durationDays: 2,
+      id: 'MULTIPLIER_15_2D', multiplier: 1.5, durationDays: 2,
       icon: Icons.eco_rounded, iconColor: Color(0xFF72D79B),
       rarity: 'редкий', rarityColor: Color(0xFF64BCEB),
     ),
     InventoryModifierItem(
-      id: 'clover_3d', multiplier: 1.5, durationDays: 3,
+      id: 'MULTIPLIER_15_3D', multiplier: 1.5, durationDays: 3,
       icon: Icons.eco_rounded, iconColor: Color(0xFF72D79B),
       rarity: 'эпический', rarityColor: Color(0xFFB18AE8),
     ),
     InventoryModifierItem(
-      id: 'lightning_1d', multiplier: 2, durationDays: 1,
+      id: 'MULTIPLIER_20_1D', multiplier: 2, durationDays: 1,
       icon: Icons.bolt_rounded, iconColor: Color(0xFFFFD35E),
       rarity: 'редкий', rarityColor: Color(0xFF64BCEB),
     ),
     InventoryModifierItem(
-      id: 'lightning_2d', multiplier: 2, durationDays: 2,
+      id: 'MULTIPLIER_20_2D', multiplier: 2, durationDays: 2,
       icon: Icons.bolt_rounded, iconColor: Color(0xFFFFD35E),
       rarity: 'эпический', rarityColor: Color(0xFFB18AE8),
     ),
     InventoryModifierItem(
-      id: 'lightning_3d', multiplier: 2, durationDays: 3,
+      id: 'MULTIPLIER_20_3D', multiplier: 2, durationDays: 3,
       icon: Icons.bolt_rounded, iconColor: Color(0xFFFFD35E),
       rarity: 'легендарный', rarityColor: Color(0xFFE6A04B),
     ),
@@ -561,54 +497,10 @@ class _ModifierGlyph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (item.id.startsWith('clover_')) {
-      return _CloverGlyph(color: item.iconColor, size: size);
-    }
-    return Icon(item.icon, color: item.iconColor, size: size);
+    return Image.asset(item.multiplier == 1.5
+        ? 'assets/inventory/multiplier_15.png' : 'assets/inventory/multiplier_20.png',
+        width: size, height: size, fit: BoxFit.contain);
   }
-}
-
-class _CloverGlyph extends StatelessWidget {
-  const _CloverGlyph({required this.color, required this.size});
-
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size.square(size),
-      painter: _CloverGlyphPainter(color),
-    );
-  }
-}
-
-class _CloverGlyphPainter extends CustomPainter {
-  const _CloverGlyphPainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final fill = Paint()..color = color;
-    final center = Offset(size.width * 0.5, size.height * 0.48);
-    final radius = size.width * 0.22;
-    canvas.drawCircle(Offset(center.dx - radius * 0.62, center.dy - radius * 0.55), radius, fill);
-    canvas.drawCircle(Offset(center.dx + radius * 0.62, center.dy - radius * 0.55), radius, fill);
-    canvas.drawCircle(Offset(center.dx, center.dy + radius * 0.58), radius, fill);
-
-    final stem = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.095
-      ..strokeCap = StrokeCap.round;
-    final path = Path()
-      ..moveTo(center.dx, center.dy + radius * 1.1)
-      ..quadraticBezierTo(center.dx + radius * 0.35, center.dy + radius * 1.75, center.dx + radius * 0.95, size.height * 0.94);
-    canvas.drawPath(path, stem);
-  }
-
-  @override
-  bool shouldRepaint(covariant _CloverGlyphPainter oldDelegate) => oldDelegate.color != color;
 }
 
 class _ModifierInventoryCard extends StatelessWidget {
@@ -619,7 +511,7 @@ class _ModifierInventoryCard extends StatelessWidget {
   });
 
   final InventoryModifierItem item;
-  final int count;
+  final int? count;
   final VoidCallback onTap;
 
   @override
@@ -634,7 +526,7 @@ class _ModifierInventoryCard extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(5, 9, 5, 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(15),
-            border: Border.all(color: InventoryPalette.border, width: 1),
+            border: Border.all(color: item.rarityColor.withValues(alpha: .45), width: 1),
           ),
           child: Stack(
             children: [
@@ -645,12 +537,9 @@ class _ModifierInventoryCard extends StatelessWidget {
                   height: 53,
                   decoration: BoxDecoration(
                     color: item.iconColor.withValues(alpha: 0.13),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: item.iconColor.withValues(alpha: 0.28),
-                    ),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  child: _ModifierGlyph(item: item, size: 31),
+                  child: Padding(padding: const EdgeInsets.all(4), child: _ModifierGlyph(item: item, size: 45)),
                 ),
               ),
               Positioned(
@@ -664,7 +553,7 @@ class _ModifierInventoryCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    '×$count',
+                    count == null ? '—' : '×$count',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: InventoryPalette.text,
@@ -739,7 +628,7 @@ class _ModifierInventoryCard extends StatelessWidget {
 class _FreezeInventoryCard extends StatelessWidget {
   const _FreezeInventoryCard({required this.count, required this.onTap});
 
-  final int count;
+  final int? count;
   final VoidCallback onTap;
 
   @override
@@ -765,10 +654,9 @@ class _FreezeInventoryCard extends StatelessWidget {
                   height: 53,
                   decoration: BoxDecoration(
                     color: const Color(0xFF77CFF0).withValues(alpha: 0.14),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFF77CFF0).withValues(alpha: 0.3)),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Icon(Icons.ac_unit_rounded, color: Color(0xFF80D6F4), size: 31),
+                  child: Image.asset('assets/inventory/streak_freeze.png', width: 43, height: 43, fit: BoxFit.contain),
                 ),
               ),
               Positioned(
@@ -782,7 +670,7 @@ class _FreezeInventoryCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    '×$count',
+                    count == null ? '—' : '×$count',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: InventoryPalette.text,
@@ -839,7 +727,7 @@ class _FreezeInventoryCard extends StatelessWidget {
 class _ActivatedModifierCard extends StatelessWidget {
   const _ActivatedModifierCard({required this.modifier});
 
-  final ScheduledWalkModifier modifier;
+  final BonusActivation modifier;
 
   @override
   Widget build(BuildContext context) {
@@ -868,9 +756,7 @@ class _ActivatedModifierCard extends StatelessWidget {
                 BoxShadow(color: iconColor.withValues(alpha: 0.12), blurRadius: 12),
               ],
             ),
-            child: isStrong
-                ? Icon(Icons.bolt_rounded, color: iconColor, size: 27)
-                : _CloverGlyph(color: iconColor, size: 29),
+            child: Image.asset(isStrong ? 'assets/inventory/multiplier_20.png' : 'assets/inventory/multiplier_15.png', fit: BoxFit.contain),
           ),
           const SizedBox(width: 11),
           Expanded(
@@ -947,93 +833,18 @@ class _InfoPanel extends StatelessWidget {
   }
 }
 
-class _ChestQuestionIcon extends StatelessWidget {
-  const _ChestQuestionIcon();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 42,
-      height: 42,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          const Icon(Icons.inventory_2_rounded, color: Color(0xFF56BB85), size: 35),
-          Positioned(
-            right: 0,
-            top: 0,
-            child: Container(
-              width: 17,
-              height: 17,
-              decoration: const BoxDecoration(
-                color: Color(0xFF1E513A),
-                shape: BoxShape.circle,
-                border: Border.fromBorderSide(BorderSide(color: Color(0xFF8FDEB5), width: 1)),
-              ),
-              child: const Center(
-                child: Text('?', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _InventoryNavButton extends StatelessWidget {
-  const _InventoryNavButton({
-    required this.tooltip,
-    required this.icon,
-    required this.onTap,
-    this.selected = false,
-  });
-
-  final String tooltip;
-  final IconData icon;
-  final VoidCallback onTap;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Tooltip(
-        message: tooltip,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Center(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              width: selected ? 43 : 39,
-              height: selected ? 43 : 39,
-              decoration: BoxDecoration(
-                color: selected ? InventoryPalette.mint : Colors.transparent,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                icon,
-                color: selected ? const Color(0xFF09271C) : InventoryPalette.navMuted,
-                size: selected ? 25 : 22,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _ModifierAssignmentDialog extends StatefulWidget {
   const _ModifierAssignmentDialog({
     required this.userId,
     required this.item,
-    required this.wallet,
+    required this.inventory,
+    required this.bonusId,
   });
 
   final int userId;
   final InventoryModifierItem item;
-  final TaskRewardWallet wallet;
+  final BonusInventory inventory;
+  final int bonusId;
 
   @override
   State<_ModifierAssignmentDialog> createState() => _ModifierAssignmentDialogState();
@@ -1042,50 +853,70 @@ class _ModifierAssignmentDialog extends StatefulWidget {
 class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
   late DateTime _startDate;
   bool _isSaving = false;
+  bool _checking = true;
+  bool _allowed = false;
+  bool _uncertain = false;
   String? _error;
-
-  DateTime get _today => _dateOnly(DateTime.now());
+  int _previewRevision = 0;
+  DateTime get _today => widget.inventory.serverDate;
   DateTime get _tomorrow => _today.add(const Duration(days: 1));
   DateTime get _endDate => _startDate.add(Duration(days: widget.item.durationDays - 1));
-
-  bool get _hasConflict => widget.wallet.scheduledModifiers.any((existing) {
-        return !_endDate.isBefore(existing.startDate) &&
-            !_startDate.isAfter(existing.endDate);
-      });
+  bool get _hasConflict => widget.inventory.activations.any((a) => a.overlaps(_startDate, _endDate));
 
   @override
   void initState() {
     super.initState();
     _startDate = _today;
+    _checkPeriod(_today);
+  }
+
+  Future<void> _checkPeriod(DateTime date) async {
+    final revision = ++_previewRevision;
+    setState(() { _startDate = date; _checking = true; _allowed = false; _error = null; });
+    try {
+      final result = await BonusInventoryService.instance.preview(widget.userId, widget.bonusId, bonusDateKey(date));
+      if (!mounted || revision != _previewRevision) return;
+      setState(() {
+        _allowed = result['canActivate'] == true && result['startDate'] == bonusDateKey(date) &&
+          result['endDate'] == bonusDateKey(_endDate);
+        if (!_allowed) {
+          _error = result['reason'] == 'INSUFFICIENT_BONUSES' ? 'Предмет закончился.' :
+            result['reason'] == 'OVERLAPPING_PERIOD' ? 'Период уже занят.' : 'Назначение недоступно.';
+        }
+      });
+    } catch (error) {
+      if (mounted && revision == _previewRevision) setState(() {
+        _error = error is ApiException ? error.message : 'Не удалось проверить период.';
+      });
+    } finally {
+      if (mounted && revision == _previewRevision) setState(() => _checking = false);
+    }
   }
 
   Future<void> _confirm() async {
-    if (_hasConflict || _isSaving) return;
-    setState(() {
-      _isSaving = true;
-      _error = null;
-    });
+    if (_isSaving || (!_uncertain && (!_allowed || _checking))) return;
+    setState(() { _isSaving = true; _error = null; });
     try {
-      if (!await ApiClient.instance.verifyOnline(widget.userId)) {
-        throw StateError('Для назначения множителя необходимо подключение к серверу.');
+      if (_uncertain) {
+        await BonusInventoryService.instance.retry(widget.userId);
+      } else {
+        await BonusInventoryService.instance.activate(widget.userId, widget.bonusId, bonusDateKey(_startDate));
       }
-      if (!mounted) return;
-      await TaskRewardsStore.instance.assignModifier(
-        userId: widget.userId,
-        itemId: widget.item.id,
-        multiplier: widget.item.multiplier,
-        durationDays: widget.item.durationDays,
-        startDate: _startDate,
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (error, stackTrace) {
-      debugPrint('Modifier assignment error: $error');
-      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        setState(() => _isSaving = false);
+        Navigator.of(context).pop(true);
+      }
+    } catch (error) {
+      BonusRequest? pending;
+      try { pending = await BonusCache.instance.pending(widget.userId); }
+      catch (_) { /* Keep the original error visible. */ }
       if (!mounted) return;
       setState(() {
         _isSaving = false;
-        _error = error is StateError ? error.message : 'Не удалось назначить модификатор. Повтори попытку.';
+        _uncertain = pending != null;
+        _allowed = false;
+        _error = _uncertain ? 'Ответ не подтверждён. Повторите подтверждение той же операции или закройте окно.' :
+          (error is ApiException ? error.message : 'Не удалось назначить множитель.');
       });
     }
   }
@@ -1093,9 +924,15 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final period = '${_startDate.day}-${_endDate.day} ${_monthName(_endDate.month)} • ${_dayCountLabel(item.durationDays)}';
+    final dateRange = _sameDate(_startDate, _endDate) ? _dateWithMonth(_startDate) :
+      _startDate.month == _endDate.month && _startDate.year == _endDate.year
+        ? '${_startDate.day}–${_dateWithMonth(_endDate)}'
+        : '${_dateWithMonth(_startDate)} – ${_dateWithMonth(_endDate)}';
+    final period = '$dateRange • ${_dayCountLabel(item.durationDays)}';
 
-    return Dialog(
+    return PopScope(
+      canPop: !_isSaving,
+      child: Dialog(
       backgroundColor: InventoryPalette.panel,
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(23)),
@@ -1128,7 +965,7 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Модификатор-множитель будет применён в момент обмена шагов на указанные дни. Выберите даты применения.',
+                'Множитель увеличивает ресурс за шаги в указанные дни. Выберите дату начала.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: InventoryPalette.secondary, fontSize: 10, height: 1.45),
               ),
@@ -1140,10 +977,10 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
                 style: TextStyle(color: InventoryPalette.text, fontSize: 10, letterSpacing: 1, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 4),
-              const Text(
-                'Можно выбрать только один из двух ближайших дней.',
+              Text(
+                'Можно выбрать сегодня или завтра по игровому времени (${widget.inventory.gameZone}).',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: InventoryPalette.secondary, fontSize: 9),
+                style: const TextStyle(color: InventoryPalette.secondary, fontSize: 9),
               ),
               const SizedBox(height: 10),
               Row(
@@ -1154,7 +991,7 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
                       label: 'Сегодня',
                       date: _dateWithMonth(_today),
                       weekday: _weekdayName(_today.weekday),
-                      onTap: _isSaving ? null : () => setState(() => _startDate = _today),
+                      onTap: (_isSaving || _uncertain) ? null : () => _checkPeriod(_today),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1164,7 +1001,7 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
                       label: 'ЗАВТРА',
                       date: _dateWithMonth(_tomorrow),
                       weekday: _weekdayName(_tomorrow.weekday),
-                      onTap: _isSaving ? null : () => setState(() => _startDate = _tomorrow),
+                      onTap: (_isSaving || _uncertain) ? null : () => _checkPeriod(_tomorrow),
                     ),
                   ),
                 ],
@@ -1185,7 +1022,7 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
                 icon: Icons.check_circle_outline_rounded,
                 color: Color(0xFF277B53),
                 textColor: Color(0xFFB8E5C9),
-                message: 'Множитель действует на шаги указанных дней. Они за каждый день будут начислены при первом входе на следующий день.',
+                message: 'Множитель действует на все шаги указанных дней, включая пройденные до активации. Ресурс начисляется в течение дня.',
               ),
               const SizedBox(height: 8),
               const _AssignmentInfoPanel(
@@ -1202,15 +1039,15 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
                     width: 7,
                     height: 7,
                     decoration: BoxDecoration(
-                      color: _hasConflict ? InventoryPalette.warning : InventoryPalette.mint,
+                      color: (_checking || !_allowed) ? InventoryPalette.warning : InventoryPalette.mint,
                       shape: BoxShape.circle,
                     ),
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    _hasConflict ? 'Период занят • выбери другую дату' : 'Период свободен • перенесений нет',
+                    _checking ? 'Проверяем период…' : _allowed ? 'Период свободен' : _hasConflict ? 'Период занят' : 'Период не подтверждён',
                     style: TextStyle(
-                      color: _hasConflict ? InventoryPalette.warning : InventoryPalette.mint,
+                      color: (_checking || !_allowed) ? InventoryPalette.warning : InventoryPalette.mint,
                       fontSize: 9,
                       fontWeight: FontWeight.w700,
                     ),
@@ -1226,7 +1063,7 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
                 width: double.infinity,
                 height: 48,
                 child: ElevatedButton(
-                  onPressed: (_hasConflict || _isSaving) ? null : _confirm,
+                  onPressed: (_isSaving || (!_uncertain && (_checking || !_allowed))) ? null : _confirm,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: InventoryPalette.mint,
                     disabledBackgroundColor: InventoryPalette.track,
@@ -1236,12 +1073,13 @@ class _ModifierAssignmentDialogState extends State<_ModifierAssignmentDialog> {
                   ),
                   child: _isSaving
                       ? const SizedBox(width: 19, height: 19, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF09271C)))
-                      : const Text('Подтвердить назначение', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
+                      : Text(_uncertain ? 'Повторить подтверждение' : 'Подтвердить назначение', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
                 ),
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -1426,7 +1264,7 @@ class _FreezeInfoDialog extends StatelessWidget {
       backgroundColor: InventoryPalette.panel,
       insetPadding: const EdgeInsets.symmetric(horizontal: 27, vertical: 24),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(19, 21, 19, 18),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1440,7 +1278,7 @@ class _FreezeInfoDialog extends StatelessWidget {
                 boxShadow: [BoxShadow(color: const Color(0xFF78D4F1).withValues(alpha: 0.15), blurRadius: 19)],
                 border: Border.all(color: const Color(0xFF78D4F1).withValues(alpha: 0.25)),
               ),
-              child: const Icon(Icons.ac_unit_rounded, color: Color(0xFF80D6F4), size: 39),
+              child: Image.asset('assets/inventory/streak_freeze.png', width: 58, height: 58, fit: BoxFit.contain),
             ),
             const SizedBox(height: 14),
             const Text(
@@ -1469,7 +1307,7 @@ class _FreezeInfoDialog extends StatelessWidget {
                   Text('3 пропущенных дня = 3 заморозки', style: TextStyle(color: InventoryPalette.text, fontSize: 12, fontWeight: FontWeight.w800)),
                   SizedBox(height: 6),
                   Text(
-                    'Серия сохраняется, но множитель шагов сгорает до возобновления.',
+                    'Серия сохраняется и увеличивается в день возвращения к активности. Механика пока недоступна.',
                     style: TextStyle(color: InventoryPalette.secondary, fontSize: 9, height: 1.45),
                   ),
                 ],
@@ -1546,7 +1384,6 @@ String _formatDate(DateTime date) =>
 bool _sameDate(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
 
-DateTime _dateOnly(DateTime value) => DateTime(value.year, value.month, value.day);
 
 String _dayCountLabel(int count) {
   if (count == 1) return '1 день';
