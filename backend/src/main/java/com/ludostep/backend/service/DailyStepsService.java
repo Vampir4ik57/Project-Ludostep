@@ -28,6 +28,7 @@ public class DailyStepsService {
         if (count < 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid step count");
         }
+        resources.lockBalance(userId);
         int stored = repository.saveMaximum(userId, date, count);
         resources.credit(userId, date, stored);
         return new DailyStepsResponse(date.toString(), stored);

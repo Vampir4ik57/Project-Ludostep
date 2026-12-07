@@ -7,6 +7,9 @@ import '../../step_tracking/models/daily_steps.dart';
 import '../models/resource_snapshot.dart';
 
 class ResourceCache {
+  ResourceCache({Future<Database> Function()? openDatabase})
+    : _openDatabase = openDatabase ?? (() => LocalDatabase.instance.database);
+  final Future<Database> Function() _openDatabase;
   static final instance = ResourceCache();
   static const table = 'local_resource_state';
 
@@ -22,7 +25,7 @@ class ResourceCache {
   }
 
   Future<bool> needsRefresh(int userId) async {
-    final db = await LocalDatabase.instance.database;
+    final db = await _openDatabase();
     final row = await _row(db, userId);
     return row == null || row['snapshot'] == null || row['generation'] != row['clean_generation'];
   }
@@ -30,7 +33,7 @@ class ResourceCache {
   // Persistent across isolates and process restarts; an interrupted request
   // leaves the balance dirty even if the steps themselves were acknowledged.
   Future<int> markDirty(int userId) async {
-    final db = await LocalDatabase.instance.database;
+    final db = await _openDatabase();
     return db.transaction((txn) => markDirtyInTransaction(txn, userId));
   }
 
@@ -44,7 +47,7 @@ class ResourceCache {
   }
 
   Future<void> save(int userId, ResourceSnapshot snapshot, int generation) async {
-    final db = await LocalDatabase.instance.database;
+    final db = await _openDatabase();
     await db.transaction((txn) async {
       final row = await _row(txn, userId);
       if (row == null) return;
@@ -59,7 +62,7 @@ class ResourceCache {
   }
 
   Future<int?> displayBalance(int userId) async {
-    final db = await LocalDatabase.instance.database;
+    final db = await _openDatabase();
     return db.transaction((txn) async {
       final snapshot = _decode(await _row(txn, userId));
       if (snapshot == null) return null;

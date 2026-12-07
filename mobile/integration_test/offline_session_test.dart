@@ -46,64 +46,99 @@ void main() {
   Future<void> seedProfile({int userId = _user}) => cache.saveCompleteProfile(userId,
     {..._profile, 'id': userId}, _parameters);
 
-  setUp(() async {
+  Future<void> prepare() async {
     final unique = DateTime.now().microsecondsSinceEpoch;
     path = '${await getDatabasesPath()}/ludostep-offline-session-test-$unique.db';
     prefix = 'ludostep.test.offline.$unique';
+    print('[integration] opening isolated SQLCipher database');
     db = await openDatabase(path, password: 'isolated-offline-session-test-key',
       singleInstance: false, version: 4,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
-      onCreate: (db, _) => LocalDatabase.createSchema(db));
+      onCreate: (db, _) => LocalDatabase.createSchema(db, version: 4));
     cache = LocalProfileCache(openDatabase: () async => db);
     network = false;
     protectedStatus = 200;
     requests = 0;
     clients = [];
+    print('[integration] binding loopback HTTP server');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
       requests++;
       final response = request.response;
-      response.headers.contentType = ContentType.json;
-      final path = request.uri.path;
-      if (path == '/api/users/csrf') {
-        response.cookies.add(Cookie('JSESSIONID', 'anonymous'));
-        response.write(jsonEncode({'token': 'csrf', 'headerName': 'X-CSRF-TOKEN'}));
-      } else if (path == '/api/users/login' && request.method == 'POST') {
-        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
-        if (![_profile['email'], 'b@example.test'].contains(body['email']) || body['password'] != 'correct' ||
-            request.headers.value('X-CSRF-TOKEN') != 'csrf') {
-          response.statusCode = 401;
+      print('[integration] HTTP ${request.method} ${request.uri.path}');
+      try {
+        response.headers.contentType = ContentType.json;
+        final path = request.uri.path;
+        if (path == '/api/users/csrf') {
+          response.cookies.add(Cookie('JSESSIONID', 'anonymous'));
+          response.write(jsonEncode({'token': 'csrf', 'headerName': 'X-CSRF-TOKEN'}));
+        } else if (path == '/api/users/login' && request.method == 'POST') {
+          final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          if (![_profile['email'], 'b@example.test'].contains(body['email']) || body['password'] != 'correct' ||
+              request.headers.value('X-CSRF-TOKEN') != 'csrf') {
+            response.statusCode = 401;
+          } else {
+            protectedStatus = 200;
+            response.cookies.add(Cookie('JSESSIONID', 'renewed'));
+            response.write(jsonEncode(body['email'] == 'b@example.test'
+                ? {..._profile, 'id': _other, 'email': 'b@example.test'} : _profile));
+          }
+        } else if (path == '/api/users/$_user' || path == '/api/users/$_user/parameters') {
+          final authenticated = request.cookies.any((c) => c.name == 'JSESSIONID' &&
+            (c.value == 'authenticated' || c.value == 'renewed'));
+          response.statusCode = authenticated ? protectedStatus : 401;
+          if (response.statusCode == 200) {
+            response.write(jsonEncode(path.endsWith('/parameters') ? _parameters : _profile));
+          }
         } else {
-          protectedStatus = 200;
-          response.cookies.add(Cookie('JSESSIONID', 'renewed'));
-          response.write(jsonEncode(body['email'] == 'b@example.test'
-              ? {..._profile, 'id': _other, 'email': 'b@example.test'} : _profile));
+          response.statusCode = 404;
         }
-      } else if (path == '/api/users/$_user' || path == '/api/users/$_user/parameters') {
-        final authenticated = request.cookies.any((c) => c.name == 'JSESSIONID' &&
-          (c.value == 'authenticated' || c.value == 'renewed'));
-        response.statusCode = authenticated ? protectedStatus : 401;
-        if (response.statusCode == 200) {
-          response.write(jsonEncode(path.endsWith('/parameters') ? _parameters : _profile));
-        }
-      } else {
-        response.statusCode = 404;
+        await response.close();
+        print('[integration] HTTP response ${response.statusCode} ${request.uri.path}');
+      } catch (error, stack) {
+        print('[integration] HTTP handler failed: $error\n$stack');
+        try {
+          response.statusCode = 500;
+          await response.close();
+        } catch (_) { /* The client may already have disconnected. */ }
       }
-      await response.close();
     });
     client = newClient();
-  });
+  }
 
-  tearDown(() async {
+  Future<void> cleanup() async {
     for (final c in clients) { c.closeForTesting(); }
     await server.close(force: true);
     await _storage.delete(key: '$prefix.user_id');
     await _storage.delete(key: '$prefix.jsessionid');
     await db.close();
     await deleteDatabase(path);
-  });
+  }
 
-  testWidgets('cold offline start uses complete profile and avatar without HTTP', (_) async {
+  // Run plugin and socket I/O while the live integration-test body is active.
+  // Keep the original assertions; report which phase stalled instead of hanging.
+  void deviceTest(String description, Future<void> Function() body) {
+    testWidgets(description, (tester) async {
+      await tester.runAsync(() async {
+        Future<void> phase(String label, Future<void> Function() action,
+            Duration limit) async {
+          print('[integration] $description: $label');
+          await action().timeout(limit, onTimeout: () {
+            throw StateError('$description: $label timed out after ${limit.inSeconds}s');
+          });
+          print('[integration] $description: $label complete');
+        }
+        await phase('setup', prepare, const Duration(seconds: 45));
+        try {
+          await phase('test body', body, const Duration(seconds: 90));
+        } finally {
+          await phase('cleanup', cleanup, const Duration(seconds: 30));
+        }
+      });
+    });
+  }
+
+  deviceTest('cold offline start uses complete profile and avatar without HTTP', () async {
     await seedOwner(); await seedProfile();
     await cache.saveAvatar(_user, Uint8List.fromList([1, 2, 3]));
     final restored = await client.restoreSession();
@@ -119,20 +154,20 @@ void main() {
     expect(requests, 0);
   });
 
-  testWidgets('placeholder alone cannot authorize an offline start', (_) async {
+  deviceTest('placeholder alone cannot authorize an offline start', () async {
     await seedOwner(); await LocalDatabase.ensureUser(db, _user);
     await expectLater(client.restoreSession(), throwsA(isA<ApiException>()));
     expect(client.currentUser, isNull);
     expect(requests, 0);
   });
 
-  testWidgets('complete profile with no active owner cannot start a session', (_) async {
+  deviceTest('complete profile with no active owner cannot start a session', () async {
     await seedProfile();
     expect(await client.restoreSession(), isNull);
     expect(requests, 0);
   });
 
-  testWidgets('online session populates the cache; a new client can restore offline', (_) async {
+  deviceTest('online session populates the cache; a new client can restore offline', () async {
     await seedOwner(); network = true;
     expect((await client.restoreSession())?.user.id, _user);
     expect(client.connection, SessionConnection.online);
@@ -145,7 +180,7 @@ void main() {
     expect(requests, 2);
   });
 
-  testWidgets('backend failure preserves session and reconnect verifies owner', (_) async {
+  deviceTest('backend failure preserves session and reconnect verifies owner', () async {
     await seedOwner(); await seedProfile(); network = true; protectedStatus = 503;
     expect((await client.restoreSession())?.user.id, _user);
     expect(client.connection, SessionConnection.unavailable);
@@ -155,7 +190,7 @@ void main() {
     expect(client.connection, SessionConnection.online);
   });
 
-  testWidgets('expired session keeps owner; wrong password does not delete profile or cookie owner', (_) async {
+  deviceTest('expired session keeps owner; wrong password does not delete profile or cookie owner', () async {
     await seedOwner(); await seedProfile(); network = true; protectedStatus = 401;
     expect((await client.restoreSession())?.user.id, _user);
     expect(client.connection, SessionConnection.expired);
@@ -179,7 +214,7 @@ void main() {
     expect(await db.query('local_step_tracking_sessions'), [originalPeriod]);
   });
 
-  testWidgets('explicit offline logout revokes access without deleting local profile', (_) async {
+  deviceTest('explicit offline logout revokes access without deleting local profile', () async {
     await seedOwner(); await seedProfile();
     await client.restoreSession();
     await expectLater(client.logout(), throwsA(isA<ApiException>()));
@@ -191,14 +226,14 @@ void main() {
     expect((await db.query('local_step_tracking_sessions')).single['ended_at'], isNotNull);
   });
 
-  testWidgets('404 invalidates local access but leaves existing encrypted rows intact', (_) async {
+  deviceTest('404 invalidates local access but leaves existing encrypted rows intact', () async {
     await seedOwner(); await seedProfile(); network = true; protectedStatus = 404;
     expect(await client.restoreSession(), isNull);
     expect(await _storage.read(key: '$prefix.user_id'), isNull);
     expect(await _storage.read(key: '$prefix.jsessionid'), isNull);
     expect((await cache.read(_user))?['profile_completed'], 1);
   });
-  testWidgets('a second successful login closes the first ownership period', (_) async {
+  deviceTest('a second successful login closes the first ownership period', () async {
     network = true;
     await client.login(identifier: 'a@example.test', password: 'correct');
     final first = (await db.query('local_step_tracking_sessions')).single;

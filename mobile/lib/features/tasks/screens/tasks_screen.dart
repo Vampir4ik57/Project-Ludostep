@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import '../../profile/widgets/profile_background_painter.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../step_tracking/repositories/step_repository.dart';
-import '../services/task_rewards_store.dart';
+import '../../inventory/models/bonus_inventory.dart';
+import '../../inventory/repositories/bonus_cache.dart';
+import '../../inventory/services/bonus_inventory_service.dart';
 
 class TasksScreen extends StatefulWidget {
   const TasksScreen({
@@ -11,6 +13,7 @@ class TasksScreen extends StatefulWidget {
     required this.userId,
     required this.stepsToday,
     required this.dailyGoal,
+    required this.resourceBalance,
     required this.onInventoryPressed,
     required this.onProfilePressed,
   });
@@ -18,6 +21,7 @@ class TasksScreen extends StatefulWidget {
   final int userId;
   final int stepsToday;
   final int dailyGoal;
+  final int? resourceBalance;
   final VoidCallback onInventoryPressed;
   final VoidCallback onProfilePressed;
 
@@ -35,8 +39,7 @@ class _TasksScreenState extends State<TasksScreen> {
   static const double _journeyDistanceGoal = 112;
 
   List<DailySteps> _history = const [];
-  TaskRewardWallet _wallet = const TaskRewardWallet();
-  final Set<String> _claimingIds = <String>{};
+  BonusInventory? _inventory;
   bool _isLoadingHistory = true;
   bool _isLoadingWallet = true;
   String? _historyError;
@@ -56,8 +59,7 @@ class _TasksScreenState extends State<TasksScreen> {
     if (widget.userId != oldWidget.userId) {
       setState(() {
         _history = const [];
-        _wallet = const TaskRewardWallet();
-        _claimingIds.clear();
+        _inventory = null;
         _isLoadingHistory = true;
         _isLoadingWallet = true;
       });
@@ -99,18 +101,15 @@ class _TasksScreenState extends State<TasksScreen> {
   Future<void> _loadWallet() async {
     final request = ++_walletRequest;
     final userId = widget.userId;
+    bool current() => mounted && request == _walletRequest && widget.userId == userId;
     try {
-      final wallet = await TaskRewardsStore.instance.load(userId);
-      if (!mounted || request != _walletRequest) return;
-      setState(() {
-        _wallet = wallet;
-        _isLoadingWallet = false;
-      });
-    } catch (error, stackTrace) {
-      debugPrint('Tasks wallet loading error: $error');
-      debugPrintStack(stackTrace: stackTrace);
-      if (!mounted || request != _walletRequest) return;
-      setState(() => _isLoadingWallet = false);
+      final cached = await BonusCache.instance.read(userId);
+      if (!current()) return;
+      setState(() { _inventory = cached; _isLoadingWallet = false; });
+      final fresh = await BonusInventoryService.instance.refresh(userId);
+      if (current()) setState(() => _inventory = fresh);
+    } catch (_) {
+      if (current()) setState(() => _isLoadingWallet = false);
     }
   }
 
@@ -122,7 +121,6 @@ class _TasksScreenState extends State<TasksScreen> {
 
   String get _todayKey => DailySteps.dateKey(_today);
 
-  String get _weekKey => DailySteps.dateKey(_weekStart);
 
   int get _effectiveDailyGoal => widget.dailyGoal > 0 ? widget.dailyGoal : 1;
 
@@ -179,53 +177,6 @@ class _TasksScreenState extends State<TasksScreen> {
   double get _weeklyDistance => _weeklySteps / _stepsPerKilometer;
 
   double get _journeyDistance => _lifetimeSteps / _stepsPerKilometer;
-
-  Future<void> _claim({
-    required String claimId,
-    required String successMessage,
-    int exchangePoints = 0,
-    int freezes = 0,
-    int walkMultipliers = 0,
-  }) async {
-    if (_wallet.hasClaimed(claimId) || _claimingIds.contains(claimId)) return;
-
-    setState(() => _claimingIds.add(claimId));
-    try {
-      final wallet = await TaskRewardsStore.instance.claim(
-        userId: widget.userId,
-        claimId: claimId,
-        exchangePoints: exchangePoints,
-        freezes: freezes,
-        walkMultipliers: walkMultipliers,
-      );
-      if (!mounted) return;
-      setState(() => _wallet = wallet);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(successMessage),
-            backgroundColor: _TaskColors.surfaceLight,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-    } catch (error, stackTrace) {
-      debugPrint('Task reward claim error: $error');
-      debugPrintStack(stackTrace: stackTrace);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Не удалось сохранить награду. Попробуй ещё раз.'),
-            backgroundColor: Color(0xFF75453D),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-    } finally {
-      if (mounted) setState(() => _claimingIds.remove(claimId));
-    }
-  }
 
   Widget _buildTopBar() {
     return Padding(
@@ -311,13 +262,7 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'очков обмена',
           progress: steps / goal,
           progressLabel: '${_formatInteger(steps)} / ${_formatInteger(goal)} шагов',
-          claimed: _wallet.hasClaimed('daily_goal:$_todayKey'),
-          claiming: _claimingIds.contains('daily_goal:$_todayKey'),
-          onClaim: () => _claim(
-            claimId: 'daily_goal:$_todayKey',
-            successMessage: 'Получено: +5 очков обмена',
-            exchangePoints: 5,
-          ),
+          claimed: false,
         ),
         _TaskProgressCard(
           icon: Icons.schedule_rounded,
@@ -327,13 +272,7 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'модификатор',
           progress: activeMinutes / _activeMinutesGoal,
           progressLabel: '$activeMinutes / $_activeMinutesGoal минут · оценка по шагам',
-          claimed: _wallet.hasClaimed('walking_time:$_todayKey'),
-          claiming: _claimingIds.contains('walking_time:$_todayKey'),
-          onClaim: () => _claim(
-            claimId: 'walking_time:$_todayKey',
-            successMessage: 'Получен модификатор ×1,5',
-            walkMultipliers: 1,
-          ),
+          claimed: false,
         ),
         _TaskProgressCard(
           icon: Icons.place_outlined,
@@ -343,13 +282,7 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'очков обмена',
           progress: distance / _dailyRouteGoal,
           progressLabel: '${_formatDecimal(distance)} / 1 км',
-          claimed: _wallet.hasClaimed('short_route:$_todayKey'),
-          claiming: _claimingIds.contains('short_route:$_todayKey'),
-          onClaim: () => _claim(
-            claimId: 'short_route:$_todayKey',
-            successMessage: 'Получено: +8 очков обмена',
-            exchangePoints: 8,
-          ),
+          claimed: false,
         ),
       ],
     );
@@ -372,13 +305,7 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'бонус',
           progress: weeklyDistance / _weeklyDistanceGoal,
           progressLabel: '${_formatDecimal(weeklyDistance)} / 25 км',
-          claimed: _wallet.hasClaimed('researcher:$_weekKey'),
-          claiming: _claimingIds.contains('researcher:$_weekKey'),
-          onClaim: () => _claim(
-            claimId: 'researcher:$_weekKey',
-            successMessage: 'Получена одна заморозка серии',
-            freezes: 1,
-          ),
+          claimed: false,
         ),
         _TaskProgressCard(
           icon: Icons.track_changes_rounded,
@@ -388,13 +315,7 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'очков обмена',
           progress: goalDays / _consistencyGoal,
           progressLabel: '$goalDays / $_consistencyGoal дней',
-          claimed: _wallet.hasClaimed('consistency:$_weekKey'),
-          claiming: _claimingIds.contains('consistency:$_weekKey'),
-          onClaim: () => _claim(
-            claimId: 'consistency:$_weekKey',
-            successMessage: 'Получено: +30 очков обмена',
-            exchangePoints: 30,
-          ),
+          claimed: false,
         ),
       ],
     );
@@ -413,8 +334,8 @@ class _TasksScreenState extends State<TasksScreen> {
           Expanded(
             child: _WalletValue(
               icon: Icons.stars_rounded,
-              label: 'Очки обмена',
-              value: _isLoadingWallet ? '—' : _wallet.exchangePoints.toString(),
+              label: 'Ресурс',
+              value: widget.resourceBalance?.toString() ?? '—',
               color: _TaskColors.gold,
             ),
           ),
@@ -423,7 +344,7 @@ class _TasksScreenState extends State<TasksScreen> {
             child: _WalletValue(
               icon: Icons.ac_unit_rounded,
               label: 'Заморозки',
-              value: _isLoadingWallet ? '—' : _wallet.freezes.toString(),
+              value: _isLoadingWallet ? '—' : _inventory?.freezes.toString() ?? '—',
               color: _TaskColors.mint,
             ),
           ),
@@ -432,7 +353,7 @@ class _TasksScreenState extends State<TasksScreen> {
             child: _WalletValue(
               icon: Icons.bolt_rounded,
               label: 'Модификаторы',
-              value: _isLoadingWallet ? '—' : _wallet.walkMultipliers.toString(),
+              value: _isLoadingWallet ? '—' : _inventory?.multipliers.toString() ?? '—',
               color: _TaskColors.gold,
             ),
           ),
@@ -659,7 +580,7 @@ class _TasksScreenState extends State<TasksScreen> {
           _buildDailySection(),
           const SizedBox(height: 8),
           const _TaskInfoCallout(
-            message: 'Награды за выполненные задания можно забрать позже — они сохраняются до конца дня или недели.',
+            message: 'Получение наград за задания временно недоступно до подключения серверной системы заданий.',
           ),
           const SizedBox(height: 11),
           _buildWeeklySection(),
@@ -890,90 +811,10 @@ class _TaskInfoCallout extends StatelessWidget {
 
 class _TreasureChestIcon extends StatelessWidget {
   const _TreasureChestIcon({this.size = 30});
-
   final double size;
-
   @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size(size, size),
-      painter: _TreasureChestPainter(_TaskColors.mint),
-    );
-  }
-}
-
-class _TreasureChestPainter extends CustomPainter {
-  const _TreasureChestPainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final scale = size.shortestSide / 32;
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.8 * scale
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final fill = Paint()..color = color.withValues(alpha: 0.16);
-
-    final lid = Path()
-      ..moveTo(4.5 * scale, 12 * scale)
-      ..quadraticBezierTo(5 * scale, 5 * scale, 16 * scale, 4.5 * scale)
-      ..quadraticBezierTo(27 * scale, 5 * scale, 27.5 * scale, 12 * scale)
-      ..lineTo(27.5 * scale, 14 * scale)
-      ..lineTo(4.5 * scale, 14 * scale)
-      ..close();
-    canvas.drawPath(lid, fill);
-    canvas.drawPath(lid, stroke);
-
-    final body = RRect.fromRectAndRadius(
-      Rect.fromLTRB(4.5 * scale, 13 * scale, 27.5 * scale, 27 * scale),
-      Radius.circular(3 * scale),
-    );
-    canvas.drawRRect(body, fill);
-    canvas.drawRRect(body, stroke);
-
-    canvas.drawLine(
-      Offset(4.8 * scale, 17 * scale),
-      Offset(27.2 * scale, 17 * scale),
-      stroke,
-    );
-    canvas.drawLine(
-      Offset(10 * scale, 17.5 * scale),
-      Offset(10 * scale, 26 * scale),
-      stroke,
-    );
-    canvas.drawLine(
-      Offset(22 * scale, 17.5 * scale),
-      Offset(22 * scale, 26 * scale),
-      stroke,
-    );
-
-    final latch = RRect.fromRectAndRadius(
-      Rect.fromLTRB(13 * scale, 12 * scale, 19 * scale, 21 * scale),
-      Radius.circular(1.8 * scale),
-    );
-    canvas.drawRRect(latch, Paint()..color = color);
-    canvas.drawCircle(
-      Offset(16 * scale, 16.5 * scale),
-      0.9 * scale,
-      Paint()..color = _TaskColors.surfaceDeep,
-    );
-    canvas.drawLine(
-      Offset(16 * scale, 17.5 * scale),
-      Offset(16 * scale, 19 * scale),
-      Paint()
-        ..color = _TaskColors.surfaceDeep
-        ..strokeWidth = 1.1 * scale
-        ..strokeCap = StrokeCap.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _TreasureChestPainter oldDelegate) =>
-      oldDelegate.color != color;
+  Widget build(BuildContext context) => Image.asset('assets/shared/reward_chest.png',
+    width: size, height: size, fit: BoxFit.contain);
 }
 
 class _TaskSection extends StatelessWidget {
@@ -1060,8 +901,6 @@ class _TaskProgressCard extends StatelessWidget {
     required this.progress,
     required this.progressLabel,
     required this.claimed,
-    required this.claiming,
-    required this.onClaim,
   });
 
   final IconData icon;
@@ -1072,8 +911,6 @@ class _TaskProgressCard extends StatelessWidget {
   final double progress;
   final String progressLabel;
   final bool claimed;
-  final bool claiming;
-  final VoidCallback onClaim;
 
   @override
   Widget build(BuildContext context) {
@@ -1237,28 +1074,7 @@ class _TaskProgressCard extends StatelessWidget {
     if (!canClaim) {
       return const _TaskStatusChip(label: 'В процессе');
     }
-    return SizedBox(
-      height: 31,
-      child: ElevatedButton(
-        onPressed: claiming ? null : onClaim,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: _TaskColors.goldButton,
-          foregroundColor: const Color(0xFFFFF1D9),
-          disabledBackgroundColor: _TaskColors.goldButton.withValues(alpha: 0.55),
-          elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 13),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-          textStyle: const TextStyle(fontSize: 9, fontWeight: FontWeight.w700),
-        ),
-        child: claiming
-            ? const SizedBox(
-                width: 13,
-                height: 13,
-                child: CircularProgressIndicator(strokeWidth: 1.7, color: Colors.white),
-              )
-            : const Text('Забрать'),
-      ),
-    );
+    return const _TaskStatusChip(label: 'Недоступно');
   }
 }
 
@@ -1512,7 +1328,6 @@ class _TaskColors {
   static const goldCard = Color(0xFF302B1D);
   static const goldIcon = Color(0xFF49391F);
   static const goldBorder = Color(0xFFB0843D);
-  static const goldButton = Color(0xFF96682C);
   static const claimedCard = Color(0xFF133E32);
   static const claimedBorder = Color(0xFF244E40);
   static const claimedIconBackground = Color(0xFF194638);

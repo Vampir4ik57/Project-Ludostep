@@ -3,6 +3,7 @@ package com.ludostep.backend.integration;
 import com.ludostep.backend.entity.User;
 import com.ludostep.backend.repository.UserRepository;
 import com.ludostep.backend.service.DailyStepsService;
+import com.ludostep.backend.service.BonusService;
 import com.ludostep.backend.service.ResourceService;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -28,6 +29,7 @@ class ResourceConcurrencyIntegrationTest {
     @Autowired UserRepository users;
     @Autowired DailyStepsService steps;
     @Autowired ResourceService resources;
+    @Autowired BonusService bonuses;
     @Autowired JdbcTemplate jdbc;
     private long userId;
     private static final LocalDate DATE = LocalDate.of(2025, 1, 1);
@@ -110,5 +112,52 @@ class ResourceConcurrencyIntegrationTest {
         assertNotEquals(outcomes.first(), outcomes.second());
         assertEquals(3, resources.balance(userId).balance());
         assertEquals(7, resources.balance(userId).spentTotal());
+    }
+    private long multiplier() {
+        return bonuses.catalog().stream().filter(b -> b.code().equals("MULTIPLIER_20_1D"))
+                .findFirst().orElseThrow().id();
+    }
+
+    @Test void concurrentActivationAndUploadCreditExactlyOnce() throws Exception {
+        long bonus = multiplier();
+        LocalDate today = bonuses.today();
+        bonuses.grant(userId, bonus, 1);
+        parallel(() -> { steps.sync(userId, today, 8550); return true; },
+                () -> { bonuses.activate(userId, bonus, today, UUID.randomUUID()); return true; });
+        assertEquals(171, resources.balance(userId).balance());
+        assertEquals(1, bonuses.activations(userId).size());
+        assertEquals(171L, resources.snapshot(userId).days().getFirst().creditedResource());
+    }
+
+    @Test void concurrentActivationRetriesConsumeOneBonus() throws Exception {
+        long bonus = multiplier();
+        LocalDate today = bonuses.today();
+        bonuses.grant(userId, bonus, 2);
+        UUID operation = UUID.randomUUID();
+        var outcomes = parallel(() -> bonuses.activate(userId, bonus, today, operation),
+                () -> bonuses.activate(userId, bonus, today, operation));
+        assertEquals(outcomes.first().activation().id(), outcomes.second().activation().id());
+        assertEquals(1, outcomes.second().remainingQuantity());
+        assertEquals(1, bonuses.activations(userId).size());
+    }
+
+    @Test void competingActivationsCannotConsumeTwoBonusesForOneDay() throws Exception {
+        long bonus = multiplier();
+        LocalDate today = bonuses.today();
+        bonuses.grant(userId, bonus, 2);
+        Callable<Boolean> attempt = () -> {
+            try {
+                bonuses.activate(userId, bonus, today, UUID.randomUUID());
+                return true;
+            } catch (ResponseStatusException failure) {
+                assertEquals(HttpStatus.CONFLICT, failure.getStatusCode());
+                return false;
+            }
+        };
+        var outcomes = parallel(attempt, attempt);
+        assertNotEquals(outcomes.first(), outcomes.second());
+        assertEquals(1, bonuses.activations(userId).size());
+        assertEquals(1, jdbc.queryForObject("SELECT quantity FROM user_bonuses WHERE user_id=? AND bonuses_id=?",
+                Integer.class, userId, bonus));
     }
 }

@@ -793,18 +793,17 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => InventoryScreen(
-          userId: userId,
-          onNavigateToTab: _selectTab,
-          onSettingsPressed: () { unawaited(_showProfilePanel()); },
-        ),
+      PageRouteBuilder<void>(
+        opaque: false,
+        barrierColor: Colors.black54,
+        barrierDismissible: false,
+        pageBuilder: (context, animation, secondaryAnimation) => InventoryScreen(userId: userId),
       ),
     );
-
-    // Recreate the tasks tab after returning so its wallet reflects any item
-    // that was consumed or assigned in the inventory.
-    if (mounted) setState(() => _tasksRevision++);
+    if (mounted && ApiClient.instance.currentUser?.id == userId) {
+      await _refreshDisplayedResource(userId);
+      if (mounted) setState(() => _tasksRevision++);
+    }
   }
 
   void _selectTab(int index)
@@ -1686,6 +1685,7 @@ class _HomeScreenState extends State<HomeScreen>
                 userId: userId,
                 stepsToday: _stepsToday,
                 dailyGoal: _dailyGoal,
+                resourceBalance: _resourceBalance,
                 onInventoryPressed: _openInventory,
                 onProfilePressed: () {
                   _showProfilePanel();
@@ -2372,6 +2372,33 @@ class _HomeCirclePauseScrollPhysics extends ClampingScrollPhysics {
 // ==============================================
 // COLLAPSING HEADER
 // ==============================================
+
+class _ResourceBalanceBadge extends StatelessWidget {
+  const _ResourceBalanceBadge({required this.value});
+  final String? value;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+    decoration: BoxDecoration(
+      color: _HomeColors.surfaceLight,
+      border: Border.all(color: _HomeColors.border),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Image.asset('assets/shared/resource_coins.png', width: 22, height: 22, fit: BoxFit.contain),
+          const SizedBox(width: 6),
+          Text(value ?? '…', style: const TextStyle(
+            color: _HomeColors.text, fontSize: 14, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    ),
+  );
+}
 
 class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
 {

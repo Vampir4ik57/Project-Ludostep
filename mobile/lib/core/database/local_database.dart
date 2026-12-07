@@ -11,7 +11,7 @@ class LocalDatabase {
   static final instance = LocalDatabase._();
   static const name = 'ludostep-local.db';
   static const _keyName = 'ludostep.local.database.key.v1';
-  static const _version = 4;
+  static const _version = 5;
   final _storage = FlutterSecureStorage();
   Future<Database>? _opening;
 
@@ -51,6 +51,7 @@ class LocalDatabase {
         if (oldVersion == 1) await _createResourceState(db);
         if (oldVersion < 3) await migrateToV3(db);
         if (oldVersion < 4) await migrateToV4(db);
+        if (oldVersion < 5) await migrateToV5(db);
       },
     );
     try {
@@ -62,7 +63,7 @@ class LocalDatabase {
     }
   }
 
-  static Future<void> createSchema(DatabaseExecutor db) async {
+  static Future<void> createSchema(DatabaseExecutor db, {int version = _version}) async {
     await _createProfileTables(db);
     await db.execute('''CREATE TABLE local_daily_steps (
       user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
@@ -81,6 +82,7 @@ class LocalDatabase {
         'ON local_daily_steps(user_id, sync_status)');
     await _createResourceState(db, linked: true);
     await migrateToV4(db);
+    if (version >= 5) await migrateToV5(db);
   }
 
   static Future<void> _createResourceState(DatabaseExecutor db, {bool linked = false}) async {
@@ -160,6 +162,42 @@ class LocalDatabase {
         'ON local_step_tracking_sessions((1)) WHERE ended_at IS NULL');
     await db.execute('CREATE INDEX idx_step_session_user_time '
         'ON local_step_tracking_sessions(user_id, started_at)');
+  }
+
+  static Future<void> migrateToV5(DatabaseExecutor db) async {
+    await db.execute('''CREATE TABLE IF NOT EXISTS local_bonus_catalog (
+      bonus_id INTEGER PRIMARY KEY,
+      data_json TEXT NOT NULL
+    )''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS local_user_bonuses (
+      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      bonus_id INTEGER NOT NULL REFERENCES local_bonus_catalog(bonus_id) ON DELETE RESTRICT,
+      quantity INTEGER NOT NULL CHECK(quantity >= 0),
+      PRIMARY KEY(user_id, bonus_id)
+    )''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS local_bonus_activations (
+      user_id INTEGER NOT NULL REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      activation_id INTEGER NOT NULL,
+      bonus_id INTEGER NOT NULL REFERENCES local_bonus_catalog(bonus_id) ON DELETE RESTRICT,
+      data_json TEXT NOT NULL,
+      PRIMARY KEY(user_id, activation_id)
+    )''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS local_inventory_state (
+      user_id INTEGER PRIMARY KEY REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      server_date TEXT NOT NULL,
+      game_zone TEXT NOT NULL
+    )''');
+    // An uncertain online request can be retried with exactly the same UUID.
+    // This is not a queue for initiating offline activations.
+    await db.execute('''CREATE TABLE IF NOT EXISTS local_bonus_request (
+      user_id INTEGER PRIMARY KEY REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      bonus_id INTEGER NOT NULL,
+      start_date TEXT NOT NULL,
+      operation_id TEXT NOT NULL
+    )''');
+    if ((await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
+      throw StateError('Нарушена целостность локальной базы');
+    }
   }
 
   /// Copy the old development database before removing its plaintext files.

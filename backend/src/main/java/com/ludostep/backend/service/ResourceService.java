@@ -30,22 +30,25 @@ public class ResourceService {
                 .divide(BigDecimal.valueOf(rate), 0, RoundingMode.DOWN).longValueExact();
     }
 
-    // All economy writers must serialize on this account row. A future caller
-    // which also changes daily_steps must lock that day BEFORE this row, as sync does.
-    private long lockBalance(long userId) {
+    // Global economy lock order: balance -> daily_steps -> daily accrual.
+    // Must run inside the caller's transaction. Every writer follows this order.
+    long lockBalance(long userId) {
         jdbc.update("INSERT INTO resources(user_id) VALUES (?) ON CONFLICT DO NOTHING", userId);
         return jdbc.queryForObject("SELECT amount FROM resources WHERE user_id=? FOR UPDATE",
                 Long.class, userId);
     }
 
-    // Called after the daily_steps upsert, in the same transaction.
+    // Called after the daily_steps upsert, with the balance already locked.
     @Transactional
     public void credit(long userId, LocalDate date, int steps) {
         lockBalance(userId);
         jdbc.update("""
-                INSERT INTO daily_resource_accruals(user_id, step_date, exchange_rate)
-                VALUES (?, ?, ?) ON CONFLICT DO NOTHING
-                """, userId, date, exchangeRate);
+                INSERT INTO daily_resource_accruals(user_id, step_date, exchange_rate, multiplier)
+                VALUES (?, ?, ?, COALESCE((SELECT multiplier FROM bonus_activations
+                    WHERE user_id=? AND ? BETWEEN start_date AND end_date), 1))
+                ON CONFLICT (user_id, step_date) DO UPDATE SET multiplier=EXCLUDED.multiplier
+                WHERE EXCLUDED.multiplier <> 1
+                """, userId, date, exchangeRate, userId, date);
         var day = jdbc.queryForObject("""
                 SELECT exchange_rate, multiplier, credited_resource FROM daily_resource_accruals
                 WHERE user_id=? AND step_date=? FOR UPDATE
@@ -115,21 +118,36 @@ public class ResourceService {
     @Transactional(readOnly = true)
     public Snapshot snapshot(long userId) {
         return jdbc.query("""
+                WITH dates AS (
+                    SELECT step_date FROM daily_steps WHERE user_id=?
+                    UNION
+                    SELECT b.start_date + g.day_offset FROM bonus_activations b
+                    CROSS JOIN LATERAL generate_series(0, b.end_date-b.start_date) AS g(day_offset)
+                    WHERE b.user_id=?
+                )
                 SELECT COALESCE(r.amount,0) AS balance, COALESCE(r.earn_total,0) AS earned,
                     COALESCE(r.spent_total,0) AS spent, COALESCE(r.resource_version,0) AS version,
-                    s.step_date, s.step_count, a.exchange_rate, a.multiplier, a.credited_resource
+                    d.step_date, s.step_count, a.exchange_rate, a.multiplier, a.credited_resource,
+                    b.multiplier AS scheduled_multiplier
                 FROM users u LEFT JOIN resources r ON r.user_id=u.id
-                LEFT JOIN daily_steps s ON s.user_id=u.id
+                LEFT JOIN dates d ON TRUE
+                LEFT JOIN daily_steps s ON s.user_id=u.id AND s.step_date=d.step_date
                 LEFT JOIN daily_resource_accruals a ON a.user_id=s.user_id AND a.step_date=s.step_date
-                WHERE u.id=? ORDER BY s.step_date
+                LEFT JOIN bonus_activations b ON b.user_id=u.id AND d.step_date BETWEEN b.start_date AND b.end_date
+                WHERE u.id=? ORDER BY d.step_date
                 """, rs -> {
             if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found");
             long balance = rs.getLong("balance"), earned = rs.getLong("earned"),
                     spent = rs.getLong("spent"), version = rs.getLong("version");
             List<DaySnapshot> days = new ArrayList<>();
+            List<MultiplierDay> multipliers = new ArrayList<>();
             do {
                 LocalDate date = rs.getObject("step_date", LocalDate.class);
-                if (date != null) {
+                BigDecimal scheduled = rs.getBigDecimal("scheduled_multiplier");
+                if (date != null && scheduled != null) {
+                    multipliers.add(new MultiplierDay(date.toString(), scheduled.movePointRight(2).intValueExact()));
+                }
+                if (date != null && rs.getObject("step_count", Integer.class) != null) {
                     Integer rate = rs.getObject("exchange_rate", Integer.class);
                     BigDecimal factor = rs.getBigDecimal("multiplier");
                     days.add(new DaySnapshot(date.toString(), rs.getInt("step_count"), rate,
@@ -137,8 +155,8 @@ public class ResourceService {
                             rs.getObject("credited_resource", Long.class)));
                 }
             } while (rs.next());
-            return new Snapshot(balance, earned, spent, exchangeRate, version, List.copyOf(days));
-        }, userId);
+            return new Snapshot(balance, earned, spent, exchangeRate, version, List.copyOf(days), List.copyOf(multipliers));
+        }, userId, userId, userId);
     }
 
     private record Day(int rate, BigDecimal multiplier, long credited) {}
@@ -146,6 +164,7 @@ public class ResourceService {
     public record Balance(long balance, long earnTotal, long spentTotal, int stepsPerResource) {}
     public record DaySnapshot(String stepDate, int stepCount, Integer exchangeRate,
             Integer multiplierHundredths, Long creditedResource) {}
+    public record MultiplierDay(String stepDate, int multiplierHundredths) {}
     public record Snapshot(long balance, long earnTotal, long spentTotal, int stepsPerResource,
-            long version, List<DaySnapshot> days) {}
+            long version, List<DaySnapshot> days, List<MultiplierDay> multipliers) {}
 }

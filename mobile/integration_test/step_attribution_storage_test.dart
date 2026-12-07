@@ -15,20 +15,42 @@ void main() {
   final start = DateTime(2026, 12, 6, 9);
   DateTime at(int hour) => DateTime(2026, 12, 6, hour);
 
-  setUp(() async {
+  Future<void> prepare() async {
     path = '${await getDatabasesPath()}/ludostep-attribution-test-${DateTime.now().microsecondsSinceEpoch}.db';
+    print('[integration] opening isolated SQLCipher database');
     db = await openDatabase(path, password: 'isolated-attribution-test-key',
       version: 4, singleInstance: false,
       onConfigure: (db) async {
         expect(await db.rawQuery('PRAGMA cipher_version'), isNotEmpty);
         await db.execute('PRAGMA foreign_keys = ON');
-      }, onCreate: (db, _) => LocalDatabase.createSchema(db));
+      }, onCreate: (db, _) => LocalDatabase.createSchema(db, version: 4));
     attribution = StepAttributionRepository(openDatabase: () async => db);
     steps = StepRepository(openDatabase: () async => db);
-  });
-  tearDown(() async { await db.close(); await deleteDatabase(path); });
+  }
+  Future<void> cleanup() async { await db.close(); await deleteDatabase(path); }
 
-  testWidgets('one owner at a time; restored owner keeps period; gaps are excluded', (_) async {
+  // Run plugin and socket I/O while the live integration-test body is active.
+  // Keep the original assertions; report which phase stalled instead of hanging.
+  void deviceTest(String description, Future<void> Function() body) {
+    testWidgets(description, (tester) async {
+      Future<void> phase(String label, Future<void> Function() action,
+          Duration limit) async {
+        print('[integration] $description: $label');
+        await action().timeout(limit, onTimeout: () {
+          throw StateError('$description: $label timed out after ${limit.inSeconds}s');
+        });
+        print('[integration] $description: $label complete');
+      }
+      await phase('setup', prepare, const Duration(seconds: 45));
+      try {
+        await phase('test body', body, const Duration(seconds: 90));
+      } finally {
+        await phase('cleanup', cleanup, const Duration(seconds: 30));
+      }
+    });
+  }
+
+  deviceTest('one owner at a time; restored owner keeps period; gaps are excluded', () async {
     await attribution.setOwner(1, start);
     await attribution.setOwner(1, at(10)); // Reconnect or restart.
     await attribution.setOwner(null, at(12));
@@ -45,7 +67,7 @@ void main() {
     expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
   });
 
-  testWidgets('late save is rejected atomically when its attribution window has changed', (_) async {
+  deviceTest('late save is rejected atomically when its attribution window has changed', () async {
     await attribution.setOwner(1, start);
     final scope = StepReadScope(at(0), at(12), await attribution.intervals(1, at(0), at(12)));
     await attribution.setOwner(2, at(11));
@@ -57,7 +79,7 @@ void main() {
     expect(await steps.getDay(2, day.date), isNull);
   });
 
-  testWidgets('clock moving backward does not create overlapping periods', (_) async {
+  deviceTest('clock moving backward does not create overlapping periods', () async {
     await attribution.setOwner(1, start);
     await attribution.setOwner(2, at(8));
     expect(await attribution.intervals(1, at(0), at(12)), isEmpty);

@@ -60,7 +60,7 @@ void main() {
 
   Future<Database> fresh() async => db = await openDatabase(path, password: _password,
     version: 4, singleInstance: false, onConfigure: _configure,
-    onCreate: (db, _) => LocalDatabase.createSchema(db));
+    onCreate: (db, _) => LocalDatabase.createSchema(db, version: 4));
 
   testWidgets('SQLCipher v2 to v3 preserves all rows, ACKs and resource generations', (_) async {
     db = await openDatabase(path, password: _password, version: 2,
