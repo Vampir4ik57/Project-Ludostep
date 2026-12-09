@@ -924,6 +924,76 @@ class ApiClient {
     return response;
   }
 
+  /// Processes missed calendar days and returns the server-authoritative streak state.
+  Future<Map<String, dynamic>> checkStreak({
+    required int userId,
+    required int dailyGoal,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+
+    final response = await _request(
+      method: 'POST',
+      path: '/api/users/$userId/streak/check',
+      withCsrf: true,
+      body: <String, dynamic>{'dailyGoal': dailyGoal},
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
+  /// Resolves a pending gap by spending the required freezes or starting over.
+  Future<Map<String, dynamic>> resolveStreak({
+    required int userId,
+    required int dailyGoal,
+    required String decision,
+  }) async {
+    if (!const {'restore', 'reset'}.contains(decision)) {
+      throw const ApiException('Неизвестное решение для серии.');
+    }
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+
+    final response = await _request(
+      method: 'POST',
+      path: '/api/users/$userId/streak/resolve',
+      withCsrf: true,
+      body: <String, dynamic>{
+        'dailyGoal': dailyGoal,
+        'decision': decision,
+      },
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
+  /// Acknowledges the one-time message shown after an automatic streak reset.
+  Future<Map<String, dynamic>> acknowledgeStreakReset({
+    required int userId,
+    required int dailyGoal,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+
+    final response = await _request(
+      method: 'POST',
+      path: '/api/users/$userId/streak/acknowledge',
+      withCsrf: true,
+      body: <String, dynamic>{'dailyGoal': dailyGoal},
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
   Future<Map<String, dynamic>> previewBonus(int userId, int bonusId, String startDate) async {
     _requireOnline(userId);
     final epoch = _sessionEpoch;

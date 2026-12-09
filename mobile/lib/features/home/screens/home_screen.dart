@@ -25,7 +25,9 @@ import '../../step_tracking/repositories/step_attribution_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
 import '../../inventory/screens/inventory_screen.dart';
+import '../../inventory/services/bonus_inventory_service.dart';
 import '../../resources/repositories/resource_cache.dart';
+import '../../streaks/models/streak_status.dart';
 
 // ==============================================
 // LUDO-STEP DESIGN SYSTEM
@@ -114,6 +116,10 @@ class _HomeScreenState extends State<HomeScreen>
   Timer? _operationFeedbackTimer;
 
   int _dailyGoal = GoalsReminderSettings().dailyStepGoal;
+  Future<void>? _dailyGoalReady;
+  bool _streakCheckInFlight = false;
+  bool _streakDialogOpen = false;
+  bool _streakHistoryReady = true;
   String _distanceUnit = 'km';
 
   double get _progress =>
@@ -133,8 +139,8 @@ class _HomeScreenState extends State<HomeScreen>
         debugPrint('LudoStep connectivity: ${error.runtimeType}');
       },
     );
+    _dailyGoalReady = _loadDailyGoal();
     unawaited(_refreshNetworkAndSteps());
-    _loadDailyGoal();
     _loadAppSettings();
     _startStepTimer();
   }
@@ -333,7 +339,159 @@ class _HomeScreenState extends State<HomeScreen>
     }
     if (mounted && !_isLoggingOut) setState(() {});
     await _refreshDisplayedResource(userId);
+    if (ok && _streakHistoryReady && mounted && !_isLoggingOut &&
+        api.currentUser?.id == userId) {
+      await _checkStreak(userId);
+    }
     return ok;
+  }
+
+  Future<void> _checkStreak(int userId) async {
+    if (_streakCheckInFlight || !mounted || _isLoggingOut ||
+        ApiClient.instance.currentUser?.id != userId) {
+      return;
+    }
+
+    _streakCheckInFlight = true;
+    try {
+      await _dailyGoalReady;
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+
+      final json = await ApiClient.instance.checkStreak(
+        userId: userId,
+        dailyGoal: _dailyGoal,
+      );
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+
+      final status = StreakStatus.fromJson(json);
+      if (status.requiresRestoreChoice || status.requiresResetNotice) {
+        await _showStreakDialog(userId, status);
+      }
+    } catch (error, stackTrace) {
+      // A streak check must never block the home screen or step tracking.
+      debugPrint('LudoStep streak check failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    } finally {
+      _streakCheckInFlight = false;
+    }
+  }
+
+  Future<void> _showStreakDialog(int userId, StreakStatus initialStatus) async {
+    if (_streakDialogOpen || !mounted || _isLoggingOut) return;
+    _streakDialogOpen = true;
+    var status = initialStatus;
+    var restoredAny = false;
+    var resetAny = false;
+    var spentFreezes = 0;
+
+    try {
+      // The first foreground sync can finish before the initial frame has been
+      // painted. Wait so the dialog is presented over the normal Home screen.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+
+      // A user can return after another gap elapsed while an earlier decision
+      // was pending. The server may therefore return another prompt after each
+      // resolution. Keep handling those states without dropping the new event.
+      while (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+        if (status.requiresRestoreChoice) {
+          final decision = await showDialog<_StreakDialogDecision>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => _StreakRestoreDialog(status: status),
+          );
+          if (decision == null || !mounted || ApiClient.instance.currentUser?.id != userId) return;
+
+          final wasRestore = decision == _StreakDialogDecision.restore;
+          final requiredForDecision = status.requiredFreezes;
+          final json = await ApiClient.instance.resolveStreak(
+            userId: userId,
+            dailyGoal: _dailyGoal,
+            decision: wasRestore ? 'restore' : 'reset',
+          );
+          if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+          status = StreakStatus.fromJson(json);
+
+          if (wasRestore && !status.requiresResetNotice) {
+            restoredAny = true;
+            spentFreezes += requiredForDecision;
+          } else if (!wasRestore) {
+            resetAny = true;
+          }
+          continue;
+        }
+
+        if (status.requiresResetNotice) {
+          final nextStatus = await _showStreakResetNotice(userId, status);
+          if (nextStatus == null) break;
+          status = nextStatus;
+          continue;
+        }
+
+        break;
+      }
+
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+
+      if (restoredAny) {
+        try {
+          await BonusInventoryService.instance.refresh(userId);
+        } catch (error, stackTrace) {
+          debugPrint('Streak freeze inventory refresh failed: $error');
+          debugPrintStack(stackTrace: stackTrace);
+        }
+        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+        await _refreshDisplayedResource(userId);
+        setState(() => _tasksRevision++);
+      }
+
+      if (restoredAny && resetAny) {
+        _showOperationFeedback(
+          'Часть серии сохранена, затем началась новая. Потрачено заморозок: $spentFreezes.',
+        );
+      } else if (restoredAny) {
+        _showOperationFeedback(
+          'Серия сохранена. Потрачено заморозок: $spentFreezes.',
+        );
+      } else if (resetAny) {
+        _showOperationFeedback('Началась новая серия. Продолжай идти к цели.');
+      }
+    } catch (error) {
+      if (mounted && ApiClient.instance.currentUser?.id == userId) {
+        _showMessage(error is ApiException
+            ? error.message
+            : 'Не удалось сохранить решение по серии. Попробуй ещё раз.');
+      }
+    } finally {
+      _streakDialogOpen = false;
+    }
+  }
+
+  Future<StreakStatus?> _showStreakResetNotice(int userId, StreakStatus status) async {
+    final acknowledged = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _StreakResetDialog(status: status),
+    );
+    if (acknowledged != true || !mounted || ApiClient.instance.currentUser?.id != userId) {
+      return null;
+    }
+
+    try {
+      final json = await ApiClient.instance.acknowledgeStreakReset(
+        userId: userId,
+        dailyGoal: _dailyGoal,
+      );
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return null;
+      return StreakStatus.fromJson(json);
+    } catch (error) {
+      if (mounted && ApiClient.instance.currentUser?.id == userId) {
+        _showMessage(error is ApiException
+            ? error.message
+            : 'Не удалось подтвердить уведомление. Оно появится снова при следующем входе.');
+      }
+      return null;
+    }
   }
 
   Future<void> _refreshDisplayedResource(int userId) async {
@@ -358,6 +516,10 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
     final now = DateTime.now();
+    final historyDate = DailySteps.dateKey(now);
+    if (_lastStepHistoryDate != historyDate || _lastStepHistoryUser != userId) {
+      _streakHistoryReady = false;
+    }
     bool isCurrent() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId &&
         DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
     try {
@@ -377,12 +539,19 @@ class _HomeScreenState extends State<HomeScreen>
       }
       final date = DailySteps.dateKey(now);
       if (_lastStepHistoryDate != date || _lastStepHistoryUser != userId) {
+        _streakHistoryReady = false;
         try {
-          if (await _stepService.restorePreviousDays(userId, now)) {
+          final restored = await _stepService.restorePreviousDays(userId, now);
+          _streakHistoryReady = restored;
+          if (restored) {
             _lastStepHistoryDate = date;
             _lastStepHistoryUser = userId;
+            // Run the streak reconciliation immediately after the historical
+            // step upload, rather than waiting for the regular sync cadence.
+            _stepSync.requestSoon();
           }
         } catch (_) {
+          _streakHistoryReady = false;
           // Retry history on the next foreground refresh without hiding today.
         }
       }
@@ -798,7 +967,8 @@ class _HomeScreenState extends State<HomeScreen>
     }
     else if (result is ProfilePanelFeedback)
     {
-      await _loadDailyGoal();
+      _dailyGoalReady = _loadDailyGoal();
+      await _dailyGoalReady;
       await _loadAppSettings();
       if (!mounted) return;
       _showOperationFeedback(result.message, isError: result.isError);
@@ -3574,5 +3744,336 @@ class _ForegroundStepRepository extends StepRepository {
   Future<DailySteps> save(DailySteps day, {StepReadScope? scope}) async {
     if (!isCurrent(day.userId)) throw StateError('Step collection session changed');
     return super.save(day, scope: scope);
+  }
+}
+
+enum _StreakDialogDecision { restore, reset }
+
+String _streakDayLabel(int count) {
+  final value = count.abs() % 100;
+  final last = value % 10;
+  if (value >= 11 && value <= 14) return 'дней';
+  if (last == 1) return 'день';
+  if (last >= 2 && last <= 4) return 'дня';
+  return 'дней';
+}
+
+String _streakFreezeLabel(int count) {
+  final value = count.abs() % 100;
+  final last = value % 10;
+  if (value >= 11 && value <= 14) return 'заморозок';
+  if (last == 1) return 'заморозку';
+  if (last >= 2 && last <= 4) return 'заморозки';
+  return 'заморозок';
+}
+
+class _StreakRestoreDialog extends StatelessWidget {
+  const _StreakRestoreDialog({required this.status});
+
+  final StreakStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = status.currentStreak;
+    return PopScope(
+      canPop: false,
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 23, vertical: 22),
+        child: _StreakDialogPanel(
+          children: [
+            _StreakCurrentValue(value: current),
+            const SizedBox(height: 15),
+            const Text(
+              'Серия под угрозой',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: _HomeColors.text,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Вы пропустили ${status.missedDays} ${_streakDayLabel(status.missedDays)}. Но можно сохранить своё достижение.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: _HomeColors.secondary,
+                fontSize: 9,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 15),
+            _StreakStatsBox(
+              rows: [
+                _StreakStatRow(label: 'Пропущено дней', value: '${status.missedDays}'),
+                _StreakStatRow(label: 'Нужно заморозок', value: '${status.requiredFreezes}'),
+                _StreakStatRow(label: 'Заморозок в инвентаре', value: '${status.availableFreezes}'),
+              ],
+            ),
+            const SizedBox(height: 11),
+            _StreakHint(
+              text: 'Серия сохранится $current → ${status.preservedStreakAfterToday} после выполнения сегодняшней цели. Награды за пропущенные дни не начисляются.',
+            ),
+            const SizedBox(height: 11),
+            SizedBox(
+              width: double.infinity,
+              height: 43,
+              child: FilledButton(
+                onPressed: () => Navigator.of(context).pop(_StreakDialogDecision.restore),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF209B72),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                  textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
+                ),
+                child: Text('Сохранить серию — потратить ${status.requiredFreezes} ${_streakFreezeLabel(status.requiredFreezes)}'),
+              ),
+            ),
+            const SizedBox(height: 7),
+            SizedBox(
+              width: double.infinity,
+              height: 37,
+              child: OutlinedButton(
+                onPressed: () => Navigator.of(context).pop(_StreakDialogDecision.reset),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _HomeColors.secondary,
+                  side: BorderSide(color: _HomeColors.border.withValues(alpha: 0.9)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  textStyle: const TextStyle(fontSize: 9, fontWeight: FontWeight.w600),
+                ),
+                child: const Text('Начать новую серию'),
+              ),
+            ),
+            const SizedBox(height: 5),
+            const Text(
+              'После выбора продолжится путешествие.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _HomeColors.muted, fontSize: 7),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StreakResetDialog extends StatelessWidget {
+  const _StreakResetDialog({required this.status});
+
+  final StreakStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final visibleStreak = status.previousStreak > 0
+        ? status.previousStreak
+        : status.currentStreak;
+    return PopScope(
+      canPop: false,
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 23, vertical: 22),
+        child: _StreakDialogPanel(
+          children: [
+            _StreakCurrentValue(value: visibleStreak),
+            const SizedBox(height: 15),
+            const Text(
+              'Серия начнётся заново',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: _HomeColors.text,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 5),
+            const Text(
+              'Для сохранения серии не хватает заморозок.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _HomeColors.secondary, fontSize: 9, height: 1.4),
+            ),
+            const SizedBox(height: 15),
+            _StreakStatsBox(
+              rows: [
+                _StreakStatRow(label: 'Пропущено дней', value: '${status.missedDays}'),
+                _StreakStatRow(label: 'Заморозок в инвентаре', value: '${status.availableFreezes}'),
+              ],
+            ),
+            const SizedBox(height: 11),
+            const _StreakHint(
+              text: 'Текущая серия будет сброшена. Награды за пропущенные дни не начисляются.',
+            ),
+            const SizedBox(height: 11),
+            SizedBox(
+              width: double.infinity,
+              height: 43,
+              child: FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF209B72),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                  textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
+                ),
+                child: const Text('Понятно, продолжить'),
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              status.currentStreak > 0
+                  ? 'После последнего пропущенного дня уже засчитано ${status.currentStreak} ${_streakDayLabel(status.currentStreak)} новой серии.'
+                  : 'Новая серия начнёт считаться с сегодняшнего дня.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _HomeColors.muted, fontSize: 7),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StreakDialogPanel extends StatelessWidget {
+  const _StreakDialogPanel({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 390),
+      padding: const EdgeInsets.fromLTRB(13, 15, 13, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF082D25),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0xFF17604B), width: 1),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 28, offset: const Offset(0, 12)),
+        ],
+      ),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: children),
+      ),
+    );
+  }
+}
+
+class _StreakCurrentValue extends StatelessWidget {
+  const _StreakCurrentValue({required this.value});
+
+  final int value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 144,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF14483B),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Column(
+        children: [
+          Text(
+            '$value',
+            style: const TextStyle(
+              color: Color(0xFF55DDB1),
+              fontSize: 23,
+              height: 1.05,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 2),
+          const Text(
+            'Текущая серия',
+            style: TextStyle(color: _HomeColors.secondary, fontSize: 8),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StreakStatsBox extends StatelessWidget {
+  const _StreakStatsBox({required this.rows});
+
+  final List<_StreakStatRow> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xFF104438),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(children: [
+        for (var index = 0; index < rows.length; index++) ...[
+          if (index > 0)
+            Divider(height: 1, thickness: 0.6, color: Colors.white.withValues(alpha: 0.08)),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    rows[index].label,
+                    style: const TextStyle(color: _HomeColors.secondary, fontSize: 8),
+                  ),
+                ),
+                Text(
+                  rows[index].value,
+                  style: const TextStyle(
+                    color: Color(0xFF62DDB7),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ]),
+    );
+  }
+}
+
+class _StreakStatRow {
+  const _StreakStatRow({required this.label, required this.value});
+  final String label;
+  final String value;
+}
+
+class _StreakHint extends StatelessWidget {
+  const _StreakHint({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xFF104438),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.help_outline_rounded, color: Color(0xFF59DAB0), size: 15),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: const TextStyle(color: _HomeColors.secondary, fontSize: 8, height: 1.35),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
