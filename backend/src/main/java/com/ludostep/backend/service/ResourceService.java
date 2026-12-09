@@ -105,6 +105,29 @@ public class ResourceService {
         return balance(userId);
     }
 
+    /**
+     * Grants resources as a task reward. The caller must record the claim in the
+     * same transaction so the balance and the claim cannot diverge.
+     */
+    @Transactional
+    public Balance grantTaskReward(long userId, long amount) {
+        if (userId <= 0 || amount <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid task reward");
+        }
+        lockBalance(userId);
+        jdbc.update("""
+                UPDATE resources
+                SET amount=amount+?, earn_total=earn_total+?,
+                    resource_version=resource_version+1
+                WHERE user_id=?
+                """, amount, amount, userId);
+        jdbc.update("""
+                INSERT INTO resource_transactions(user_id, amount, transaction_type)
+                VALUES (?, ?, 'earn')
+                """, userId, amount);
+        return balance(userId);
+    }
+
     @Transactional(readOnly = true)
     public Balance balance(long userId) {
         return jdbc.queryForObject("""

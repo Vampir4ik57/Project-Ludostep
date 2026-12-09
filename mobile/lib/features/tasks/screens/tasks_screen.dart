@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/network/api_client.dart';
+
 import '../../profile/widgets/profile_background_painter.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../step_tracking/repositories/step_repository.dart';
+import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../inventory/models/bonus_inventory.dart';
 import '../../inventory/repositories/bonus_cache.dart';
 import '../../inventory/services/bonus_inventory_service.dart';
@@ -16,6 +19,7 @@ class TasksScreen extends StatefulWidget {
     required this.resourceBalance,
     required this.onInventoryPressed,
     required this.onProfilePressed,
+    required this.onRewardsUpdated,
   });
 
   final int userId;
@@ -24,6 +28,7 @@ class TasksScreen extends StatefulWidget {
   final int? resourceBalance;
   final VoidCallback onInventoryPressed;
   final VoidCallback onProfilePressed;
+  final Future<void> Function() onRewardsUpdated;
 
   @override
   State<TasksScreen> createState() => _TasksScreenState();
@@ -45,6 +50,10 @@ class _TasksScreenState extends State<TasksScreen> {
   String? _historyError;
   int _historyRequest = 0;
   int _walletRequest = 0;
+  int _claimsRequest = 0;
+  final Set<String> _claimedTaskIds = <String>{};
+  final Set<String> _claimingTaskIds = <String>{};
+  bool _isLoadingClaims = true;
 
   @override
   void initState() {
@@ -60,8 +69,11 @@ class _TasksScreenState extends State<TasksScreen> {
       setState(() {
         _history = const [];
         _inventory = null;
+        _claimedTaskIds.clear();
+        _claimingTaskIds.clear();
         _isLoadingHistory = true;
         _isLoadingWallet = true;
+        _isLoadingClaims = true;
       });
       _reloadHistory();
       _loadWallet();
@@ -105,15 +117,178 @@ class _TasksScreenState extends State<TasksScreen> {
     try {
       final cached = await BonusCache.instance.read(userId);
       if (!current()) return;
-      setState(() { _inventory = cached; _isLoadingWallet = false; });
+      setState(() {
+        _inventory = cached;
+        _isLoadingWallet = false;
+      });
+
       final fresh = await BonusInventoryService.instance.refresh(userId);
-      if (current()) setState(() => _inventory = fresh);
-    } catch (_) {
+      if (current()) {
+        setState(() {
+          _inventory = fresh;
+          _isLoadingWallet = false;
+        });
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Tasks inventory loading error: $error');
+      debugPrintStack(stackTrace: stackTrace);
       if (current()) setState(() => _isLoadingWallet = false);
+    } finally {
+      if (current()) await _loadClaimedTasks(userId);
     }
   }
 
-  DateTime get _today => _dateOnly(DateTime.now());
+  Future<void> _loadClaimedTasks(int userId) async {
+    final request = ++_claimsRequest;
+    bool current() => mounted && request == _claimsRequest && widget.userId == userId;
+    try {
+      final response = await ApiClient.instance.getTaskRewardClaims(
+        userId,
+        fromDate: DailySteps.dateKey(_weekStart),
+      );
+      final rawClaims = response['claims'];
+      if (rawClaims is! List) {
+        throw const FormatException('Сервер вернул некорректный список наград.');
+      }
+      final claimed = <String>{};
+      for (final raw in rawClaims) {
+        if (raw is! Map<String, dynamic>) continue;
+        final code = raw['taskCode'];
+        final period = raw['periodStart'];
+        if (code is String && period is String) {
+          claimed.add('$code:$period');
+        }
+      }
+      if (!current()) return;
+      setState(() {
+        _claimedTaskIds
+          ..clear()
+          ..addAll(claimed);
+        _isLoadingClaims = false;
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Tasks claims loading error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (!current()) return;
+      setState(() => _isLoadingClaims = false);
+    }
+  }
+
+  Future<void> _claimTask({
+    required String taskCode,
+    required DateTime periodStart,
+    required String successMessage,
+  }) async {
+    final periodKey = DailySteps.dateKey(periodStart);
+    final claimKey = '$taskCode:$periodKey';
+    if (_isLoadingClaims ||
+        _claimedTaskIds.contains(claimKey) ||
+        _claimingTaskIds.contains(claimKey)) {
+      return;
+    }
+
+    final userId = widget.userId;
+    setState(() => _claimingTaskIds.add(claimKey));
+
+    try {
+      if (ApiClient.instance.currentUser?.id != userId ||
+          !await ApiClient.instance.verifyOnline(userId)) {
+        throw const ApiException('Для получения награды необходимо подключение к серверу.');
+      }
+
+      // The server checks its own daily_steps table. Flush any pending local
+      // step totals first, then let the backend validate the task.
+      final synchronized = await StepSyncRuntime.run(
+        userId,
+        refreshBalance: true,
+      );
+      if (!synchronized) {
+        throw const ApiException(
+          'Не удалось синхронизировать шаги. Проверь подключение и попробуй ещё раз.',
+        );
+      }
+
+      final result = await ApiClient.instance.claimTaskReward(
+        userId: userId,
+        taskCode: taskCode,
+        periodStart: periodKey,
+        dailyGoal: _effectiveDailyGoal,
+      );
+      if (!mounted || widget.userId != userId) return;
+
+      setState(() => _claimedTaskIds.add(claimKey));
+
+      // The claim is already committed on the backend. A cache refresh failure
+      // must not turn a successful claim into a misleading failure message.
+      try {
+        final freshInventory = await BonusInventoryService.instance.refresh(userId);
+        if (mounted && widget.userId == userId) {
+          setState(() {
+            _inventory = freshInventory;
+            _isLoadingWallet = false;
+          });
+        }
+      } catch (error, stackTrace) {
+        debugPrint('Tasks reward inventory refresh error: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+
+      try {
+        await widget.onRewardsUpdated();
+      } catch (error, stackTrace) {
+        debugPrint('Tasks reward balance refresh error: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+
+      if (!mounted || widget.userId != userId) return;
+      final alreadyClaimed = result['alreadyClaimed'] == true;
+      _showMessage(
+        alreadyClaimed ? 'Эта награда уже была получена.' : successMessage,
+      );
+    } on ApiException catch (error) {
+      if (!mounted || widget.userId != userId) return;
+      final message = switch (error.statusCode) {
+        409 when error.message.contains('TASK_NOT_COMPLETED') =>
+          'Сервер пока не подтвердил выполнение. Проверь синхронизацию шагов и попробуй снова.',
+        409 when error.message.contains('TASK_PERIOD_EXPIRED') =>
+          'Срок получения этой награды уже закончился.',
+        _ => error.message,
+      };
+      _showMessage(message);
+    } catch (error, stackTrace) {
+      debugPrint('Task reward claim error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted && widget.userId == userId) {
+        _showMessage('Не удалось получить награду. Попробуй ещё раз.');
+      }
+    } finally {
+      if (mounted) setState(() => _claimingTaskIds.remove(claimKey));
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            message,
+            style: const TextStyle(
+              color: Color(0xFF073326),
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          backgroundColor: const Color(0xFF48DCA6),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(13),
+          ),
+        ),
+      );
+  }
+
+  DateTime get _today => _dateOnly(_inventory?.today() ?? DateTime.now());
 
   DateTime _dateOnly(DateTime value) => DateTime(value.year, value.month, value.day);
 
@@ -121,8 +296,14 @@ class _TasksScreenState extends State<TasksScreen> {
 
   String get _todayKey => DailySteps.dateKey(_today);
 
+  String get _weekKey => DailySteps.dateKey(_weekStart);
 
-  int get _effectiveDailyGoal => widget.dailyGoal > 0 ? widget.dailyGoal : 1;
+
+  int get _effectiveDailyGoal =>
+      widget.dailyGoal >= 5000 && widget.dailyGoal <= 15000 &&
+              widget.dailyGoal % 500 == 0
+          ? widget.dailyGoal
+          : 10000;
 
   Map<String, int> get _countsByDay {
     final counts = <String, int>{
@@ -262,7 +443,13 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'очков обмена',
           progress: steps / goal,
           progressLabel: '${_formatInteger(steps)} / ${_formatInteger(goal)} шагов',
-          claimed: false,
+          claimed: _claimedTaskIds.contains('daily_goal:$_todayKey'),
+          claiming: _isLoadingClaims || _claimingTaskIds.contains('daily_goal:$_todayKey'),
+          onClaim: () => _claimTask(
+            taskCode: 'daily_goal',
+            periodStart: _today,
+            successMessage: 'Получено: +5 очков обмена',
+          ),
         ),
         _TaskProgressCard(
           icon: Icons.schedule_rounded,
@@ -272,7 +459,13 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'модификатор',
           progress: activeMinutes / _activeMinutesGoal,
           progressLabel: '$activeMinutes / $_activeMinutesGoal минут · оценка по шагам',
-          claimed: false,
+          claimed: _claimedTaskIds.contains('walking_time:$_todayKey'),
+          claiming: _isLoadingClaims || _claimingTaskIds.contains('walking_time:$_todayKey'),
+          onClaim: () => _claimTask(
+            taskCode: 'walking_time',
+            periodStart: _today,
+            successMessage: 'Получен модификатор ×1,5. Он уже в инвентаре.',
+          ),
         ),
         _TaskProgressCard(
           icon: Icons.place_outlined,
@@ -282,7 +475,13 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'очков обмена',
           progress: distance / _dailyRouteGoal,
           progressLabel: '${_formatDecimal(distance)} / 1 км',
-          claimed: false,
+          claimed: _claimedTaskIds.contains('short_route:$_todayKey'),
+          claiming: _isLoadingClaims || _claimingTaskIds.contains('short_route:$_todayKey'),
+          onClaim: () => _claimTask(
+            taskCode: 'short_route',
+            periodStart: _today,
+            successMessage: 'Получено: +8 очков обмена',
+          ),
         ),
       ],
     );
@@ -305,7 +504,13 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'бонус',
           progress: weeklyDistance / _weeklyDistanceGoal,
           progressLabel: '${_formatDecimal(weeklyDistance)} / 25 км',
-          claimed: false,
+          claimed: _claimedTaskIds.contains('researcher:$_weekKey'),
+          claiming: _isLoadingClaims || _claimingTaskIds.contains('researcher:$_weekKey'),
+          onClaim: () => _claimTask(
+            taskCode: 'researcher',
+            periodStart: _weekStart,
+            successMessage: 'Получена заморозка серии. Она уже в инвентаре.',
+          ),
         ),
         _TaskProgressCard(
           icon: Icons.track_changes_rounded,
@@ -315,7 +520,13 @@ class _TasksScreenState extends State<TasksScreen> {
           rewardCaption: 'очков обмена',
           progress: goalDays / _consistencyGoal,
           progressLabel: '$goalDays / $_consistencyGoal дней',
-          claimed: false,
+          claimed: _claimedTaskIds.contains('consistency:$_weekKey'),
+          claiming: _isLoadingClaims || _claimingTaskIds.contains('consistency:$_weekKey'),
+          onClaim: () => _claimTask(
+            taskCode: 'consistency',
+            periodStart: _weekStart,
+            successMessage: 'Получено: +30 очков обмена',
+          ),
         ),
       ],
     );
@@ -901,6 +1112,8 @@ class _TaskProgressCard extends StatelessWidget {
     required this.progress,
     required this.progressLabel,
     required this.claimed,
+    required this.claiming,
+    required this.onClaim,
   });
 
   final IconData icon;
@@ -911,6 +1124,8 @@ class _TaskProgressCard extends StatelessWidget {
   final double progress;
   final String progressLabel;
   final bool claimed;
+  final bool claiming;
+  final VoidCallback onClaim;
 
   @override
   Widget build(BuildContext context) {
@@ -1074,7 +1289,32 @@ class _TaskProgressCard extends StatelessWidget {
     if (!canClaim) {
       return const _TaskStatusChip(label: 'В процессе');
     }
-    return const _TaskStatusChip(label: 'Недоступно');
+    return SizedBox(
+      height: 31,
+      child: ElevatedButton(
+        onPressed: claiming ? null : onClaim,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: _TaskColors.gold,
+          foregroundColor: const Color(0xFF173023),
+          disabledBackgroundColor: _TaskColors.gold.withValues(alpha: 0.55),
+          disabledForegroundColor: const Color(0xFF173023).withValues(alpha: 0.7),
+          elevation: 0,
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          textStyle: const TextStyle(fontSize: 9, fontWeight: FontWeight.w800),
+        ),
+        child: claiming
+            ? const SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.7,
+                  color: Color(0xFF173023),
+                ),
+              )
+            : const Text('Забрать'),
+      ),
+    );
   }
 }
 

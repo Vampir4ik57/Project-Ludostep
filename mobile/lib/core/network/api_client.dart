@@ -871,6 +871,59 @@ class ApiClient {
     return _request(method: 'GET', path: '/api/users/$userId/bonuses');
   }
 
+  /// Loads task claims for the current week so rewards remain claimed after
+  /// restarting the app or signing in on another device.
+  Future<Map<String, dynamic>> getTaskRewardClaims(
+    int userId, {
+    required String fromDate,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final response = await _request(
+      method: 'GET',
+      path: '/api/users/$userId/tasks/claims?fromDate=$fromDate',
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
+  /// Claims a completed task. The backend verifies synchronized steps and
+  /// persists the reward and claim atomically.
+  Future<Map<String, dynamic>> claimTaskReward({
+    required int userId,
+    required String taskCode,
+    required String periodStart,
+    required int dailyGoal,
+  }) async {
+    _requireOnline(userId);
+    if (!const {
+      'daily_goal',
+      'walking_time',
+      'short_route',
+      'researcher',
+      'consistency',
+    }.contains(taskCode)) {
+      throw const ApiException('Неизвестное задание.');
+    }
+
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+
+    final response = await _request(
+      method: 'POST',
+      path: '/api/users/$userId/tasks/$taskCode/claim',
+      withCsrf: true,
+      body: <String, dynamic>{
+        'periodStart': periodStart,
+        'dailyGoal': dailyGoal,
+      },
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
   Future<Map<String, dynamic>> previewBonus(int userId, int bonusId, String startDate) async {
     _requireOnline(userId);
     final epoch = _sessionEpoch;

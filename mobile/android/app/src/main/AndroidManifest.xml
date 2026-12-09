@@ -1,5 +1,7 @@
-
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Доступ к интернету и backend -->
+    <uses-permission android:name="android.permission.INTERNET"/>
 
     <!-- Разрешение на распознавание физической активности -->
     <uses-permission
@@ -9,11 +11,11 @@
     <uses-permission
         android:name="android.permission.health.READ_STEPS"/>
 
-
     <!-- Разрешения для локальных напоминаний -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"/>
+
     <!-- Доступ к Health Connect и обработчикам системных действий -->
     <queries>
 
@@ -37,7 +39,8 @@
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="@xml/ludostep_database_backup_rules"
-        android:dataExtractionRules="@xml/ludostep_database_extraction_rules">
+        android:dataExtractionRules="@xml/ludostep_database_extraction_rules"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"
@@ -66,8 +69,8 @@
             </intent-filter>
 
         </activity>
-        <!-- Health Connect: обработка перехода к политике конфиденциальности -->
 
+        <!-- Health Connect: обработка перехода к политике конфиденциальности -->
         <activity-alias
             android:name="ViewPermissionUsageActivity"
             android:exported="true"
@@ -75,11 +78,12 @@
             android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
 
             <intent-filter>
-                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
-                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE"/>
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS"/>
             </intent-filter>
 
         </activity-alias>
+
         <!-- Приём и восстановление запланированных уведомлений -->
         <receiver
             android:exported="false"
@@ -88,12 +92,14 @@
         <receiver
             android:exported="false"
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
                 <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
             </intent-filter>
+
         </receiver>
 
         <meta-data

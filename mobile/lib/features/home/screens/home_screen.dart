@@ -1867,6 +1867,7 @@ class _HomeScreenState extends State<HomeScreen>
                 onProfilePressed: () {
                   _showProfilePanel();
                 },
+                onRewardsUpdated: () => _refreshDisplayedResource(userId),
               );
         break;
       case 1:
