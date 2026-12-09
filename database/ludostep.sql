@@ -19,8 +19,7 @@ BEGIN;
 -- Пользователи приложения и данные для авторизации
 CREATE TABLE users (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    username VARCHAR(50) NOT NULL UNIQUE,
-    display_name VARCHAR(50),
+    display_name VARCHAR(50) NOT NULL,
     avatar_storage_key VARCHAR(255),
     password_hash TEXT NOT NULL,
     birth_date DATE,

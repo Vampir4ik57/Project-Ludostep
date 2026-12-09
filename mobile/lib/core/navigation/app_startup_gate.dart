@@ -4,6 +4,8 @@ import '../../features/onboarding/screens/welcome_screen.dart';
 import '../../features/home/screens/home_screen.dart';
 import '../../features/profile/screens/profile_setup_screen.dart';
 import '../network/api_client.dart';
+import '../network/server_config.dart';
+import '../../features/developer/server_config_dialog.dart';
 
 /// Решает, какой экран показать после холодного запуска приложения.
 /// Если серверная сессия действительна или есть полный локальный профиль —
@@ -102,6 +104,11 @@ class _AppStartupGateState extends State<AppStartupGate> {
                     icon: const Icon(Icons.refresh_rounded),
                     label: const Text('Повторить'),
                   ),
+                  if (developerModeEnabled)
+                    TextButton(onPressed: () async {
+                      final changed = await showServerConfigDialog(context);
+                      if (mounted && changed) await _restoreSession();
+                    }, child: const Text('Настройки подключения')),
                 ],
               ),
             ),

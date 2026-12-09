@@ -73,6 +73,16 @@ void main() {
     expect(requests.last['csrf'], 'csrf-value');
     expect(jsonDecode(requests.last['body'] as String), {'stepCount': 8500});
   });
+  test('background transport uses the origin captured with the session', () async {
+    transport.close();
+    transport = StepSyncTransport(session: StepSyncSession(7, 'session-7',
+        baseUrl: 'http://127.0.0.1:${server.port}'), ownsSession: (_) async => owner);
+    expect((await transport.send(day)).count, 9000);
+    expect(requests.last['path'], '/api/users/7/daily-steps/2026-12-04');
+    owner = false;
+    await expectLater(transport.send(day), throwsA(isA<StepSyncException>()));
+    expect(puts, 1);
+  });
   test('owner and CSRF are checked once for a batch of daily totals', () async {
     await transport.send(day);
     await transport.send(day);

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../../../core/network/server_config.dart';
 import '../models/daily_steps.dart';
 import '../../resources/models/resource_snapshot.dart';
 import 'step_sync_service.dart';
@@ -10,7 +11,8 @@ import 'step_sync_service.dart';
 /// Read-only snapshot of the existing authenticated session. Background work
 /// must not restore/clear/rotate the interactive client's cookie storage.
 class StepSyncSession {
-  const StepSyncSession(this.userId, this.cookie);
+  const StepSyncSession(this.userId, this.cookie, {this.baseUrl});
+  final String? baseUrl;
   final int userId;
   final String cookie;
   static const _storage = FlutterSecureStorage();
@@ -18,25 +20,26 @@ class StepSyncSession {
   static const _cookieKey = 'ludostep.session.jsessionid';
 
   static Future<StepSyncSession?> read(int userId) async {
+    final url = await ServerConfig.read();
     final owner = await _storage.read(key: _userKey);
     final cookie = await _storage.read(key: _cookieKey);
     if (userId <= 0 || owner != '$userId' || cookie == null || cookie.isEmpty ||
         !RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(cookie)) return null;
-    final session = StepSyncSession(userId, cookie);
+    final session = StepSyncSession(userId, cookie, baseUrl: url);
     return await session.isCurrent(userId) ? session : null;
   }
 
   Future<bool> isCurrent(int id) async => id == userId &&
       await _storage.read(key: _userKey) == '$userId' &&
-      await _storage.read(key: _cookieKey) == cookie;
+      await _storage.read(key: _cookieKey) == cookie &&
+      (baseUrl == null || await ServerConfig.read() == baseUrl);
 }
 
 /// Dedicated transport used by both isolates. Same backend URL and existing
 /// JSESSIONID/CSRF contract; no cookie writes and no redirects.
 class StepSyncTransport {
   StepSyncTransport({required this.session, required this.ownsSession,
-    String baseUrl = const String.fromEnvironment('LUDOSTEP_API_URL',
-      defaultValue: 'http://10.0.2.2:8080')}) : _baseUrl = baseUrl;
+    String? baseUrl}) : _baseUrl = baseUrl ?? session.baseUrl ?? ServerConfig.defaultUrl;
 
   final StepSyncSession session;
   final Future<bool> Function(int) ownsSession;

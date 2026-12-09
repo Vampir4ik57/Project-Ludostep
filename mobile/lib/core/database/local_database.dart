@@ -11,7 +11,7 @@ class LocalDatabase {
   static final instance = LocalDatabase._();
   static const name = 'ludostep-local.db';
   static const _keyName = 'ludostep.local.database.key.v1';
-  static const _version = 5;
+  static const _version = 6;
   final _storage = FlutterSecureStorage();
   Future<Database>? _opening;
 
@@ -52,6 +52,7 @@ class LocalDatabase {
         if (oldVersion < 3) await migrateToV3(db);
         if (oldVersion < 4) await migrateToV4(db);
         if (oldVersion < 5) await migrateToV5(db);
+        if (oldVersion < 6) await migrateToV6(db);
       },
     );
     try {
@@ -83,6 +84,7 @@ class LocalDatabase {
     await _createResourceState(db, linked: true);
     await migrateToV4(db);
     if (version >= 5) await migrateToV5(db);
+    if (version >= 6) await migrateToV6(db);
   }
 
   static Future<void> _createResourceState(DatabaseExecutor db, {bool linked = false}) async {
@@ -198,6 +200,18 @@ class LocalDatabase {
     if ((await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
       throw StateError('Нарушена целостность локальной базы');
     }
+  }
+
+  // Developer offsets are part of the total but never written to Health Connect.
+  static Future<void> migrateToV6(DatabaseExecutor db) async {
+    await db.execute('ALTER TABLE local_daily_steps ADD COLUMN dev_steps '
+        'INTEGER NOT NULL DEFAULT 0 CHECK(dev_steps >= 0 AND dev_steps <= step_count)');
+    await db.execute('''CREATE TABLE local_developer_request (
+      user_id INTEGER PRIMARY KEY REFERENCES local_user_profile(user_id) ON DELETE RESTRICT,
+      bonus_id INTEGER,
+      delta INTEGER NOT NULL CHECK(delta <> 0),
+      operation_id TEXT NOT NULL
+    )''');
   }
 
   /// Copy the old development database before removing its plaintext files.

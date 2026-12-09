@@ -61,6 +61,9 @@ class ResourceCache {
     });
   }
 
+  Future<ResourceSnapshot?> readSnapshot(int userId) async =>
+      _decode(await _row(await _openDatabase(), userId));
+
   Future<int?> displayBalance(int userId) async {
     final db = await _openDatabase();
     return db.transaction((txn) async {

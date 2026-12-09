@@ -13,10 +13,7 @@ public class User {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "username", nullable = false, unique = true, length = 50)
-    private String username;
-
-    @Column(name = "display_name", length = 50)
+    @Column(name = "display_name", nullable = false, length = 50)
     private String displayName;
 
     @Column(name = "avatar_storage_key", length = 255)
@@ -55,14 +52,6 @@ public class User {
 
     public Long getId() {
         return id;
-    }
-
-    public String getUsername() {
-        return username;
-    }
-
-    public void setUsername(String username) {
-        this.username = username;
     }
 
     public String getDisplayName() {

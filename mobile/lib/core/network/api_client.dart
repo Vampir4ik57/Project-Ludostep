@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../database/local_profile_cache.dart';
+import 'server_config.dart';
 
 /// Клиент для работы с REST API Ludo-Step.
 ///
@@ -13,11 +14,11 @@ import '../database/local_profile_cache.dart';
 /// хранилище устройства, чтобы авторизация переживала перезапуск приложения.
 class ApiClient {
   ApiClient._({
-    String baseUrl = const String.fromEnvironment('LUDOSTEP_API_URL', defaultValue: 'http://10.0.2.2:8080'),
+    String? baseUrl,
     String storagePrefix = 'ludostep.session',
     Future<List<ConnectivityResult>> Function()? checkConnectivity,
     LocalProfileCache? profileCache,
-  }) : _baseUrl = baseUrl,
+  }) : _fixedBaseUrl = baseUrl,
        _sessionCookieKey = '$storagePrefix.jsessionid',
        _userIdKey = '$storagePrefix.user_id',
        _checkConnectivity = checkConnectivity ?? Connectivity().checkConnectivity,
@@ -35,13 +36,42 @@ class ApiClient {
 
   static final ApiClient instance = ApiClient._();
 
-  final String _baseUrl;
+  final String? _fixedBaseUrl;
+  Future<String> serverUrl() async => _fixedBaseUrl ?? await ServerConfig.read();
+  bool _switchingServer = false;
+
+  /// Only for a changed address of the SAME database. Keep the offline
+  /// profile and pending steps; revoke the old cookie before publishing URL.
+  Future<void> changeServer(String value) async {
+    if (!developerModeEnabled || _fixedBaseUrl != null || _switchingServer || _reauthenticating) {
+      throw const ApiException('Смена адреса сейчас недоступна.');
+    }
+    final url = ServerConfig.normalize(value);
+    if (url == await serverUrl()) return;
+    if (_switchingServer || _reauthenticating) {
+      throw const ApiException('Смена адреса сейчас недоступна.');
+    }
+    _switchingServer = true;
+    final epoch = ++_sessionEpoch;
+    _restoring = null;
+    _httpClient.close(force: true);
+    _httpClient = _newHttpClient();
+    try {
+      await _expireSession(epoch);
+      _checkEpoch(epoch);
+      await ServerConfig.save(url);
+    } finally {
+      _switchingServer = false;
+    }
+  }
+
   final Future<List<ConnectivityResult>> Function() _checkConnectivity;
 
   static const Duration _requestTimeout = Duration(seconds: 15);
 
-  final HttpClient _httpClient = HttpClient()
+  static HttpClient _newHttpClient() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 10);
+  HttpClient _httpClient = _newHttpClient();
 
   final Map<String, String> _cookies = <String, String>{};
 
@@ -142,7 +172,7 @@ class ApiClient {
   /// Backend разделяет регистрацию и авторизацию на два endpoint,
   /// поэтому после успешной регистрации отправляется отдельный запрос входа.
   Future<LudoUser> registerAndLogin({
-    required String username,
+    required String displayName,
     required String email,
     required String password,
   }) async {
@@ -153,7 +183,7 @@ class ApiClient {
       path: '/api/users',
       withCsrf: true,
       body: <String, dynamic>{
-        'username': username.trim(),
+        'displayName': displayName.trim(),
         'email': email.trim(),
         'password': password,
         'birthDate': null,
@@ -215,7 +245,7 @@ class ApiClient {
   /// При недоступности сервера разрешён только доступ к сохранённому профилю.
   /// Истёкшая сессия сохраняет локальный аккаунт, но не права на серверные операции.
   Future<RestoredSession?> restoreSession({bool allowOffline = true}) {
-    if (_reauthenticating) return Future<RestoredSession?>.value(null);
+    if (_reauthenticating || _switchingServer) return Future<RestoredSession?>.value(null);
     if (!allowOffline) return _restoreSession(allowOffline: false);
     final running = _restoring;
     if (running != null) return running;
@@ -325,7 +355,7 @@ class ApiClient {
   /// network outage must not remove the offline profile or stop step tracking.
   Future<void> reauthenticate({required int userId, required String password}) async {
     final local = currentUser;
-    if (local == null || local.id != userId || connection != SessionConnection.expired || _reauthenticating) {
+    if (local == null || local.id != userId || connection != SessionConnection.expired || _reauthenticating || _switchingServer) {
       throw const ApiException('Повторный вход сейчас недоступен.');
     }
     _reauthenticating = true;
@@ -575,9 +605,8 @@ class ApiClient {
     await _ensureCsrfToken();
     _checkEpoch(epoch);
 
-    final normalizedBaseUrl = _baseUrl.endsWith('/')
-        ? _baseUrl.substring(0, _baseUrl.length - 1)
-        : _baseUrl;
+    final normalizedBaseUrl = (await serverUrl()).replaceFirst(RegExp(r'/+$'), '');
+    _checkEpoch(epoch);
     final uri = Uri.parse('$normalizedBaseUrl/api/users/$userId/avatar');
     final boundary = 'ludostep-${DateTime.now().microsecondsSinceEpoch}';
     final safeFileName = fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
@@ -707,12 +736,10 @@ class ApiClient {
       return _currentAvatarBytes;
     }
 
-    final normalizedBaseUrl = _baseUrl.endsWith('/')
-        ? _baseUrl.substring(0, _baseUrl.length - 1)
-        : _baseUrl;
-    final uri = Uri.parse('$normalizedBaseUrl/api/users/$userId/avatar');
-
     try {
+      final normalizedBaseUrl = (await serverUrl()).replaceFirst(RegExp(r'/+$'), '');
+      _checkEpoch(epoch);
+      final uri = Uri.parse('$normalizedBaseUrl/api/users/$userId/avatar');
       final request = await _httpClient
           .getUrl(uri)
           .timeout(_requestTimeout);
@@ -871,6 +898,24 @@ class ApiClient {
       withCsrf: true, body: {'startDate': startDate, 'operationId': operationId});
   }
 
+  Future<void> developerAdjust(int userId, int? bonusId, int delta, String operationId) async {
+    if (!developerModeEnabled) throw const ApiException('Режим разработчика отключён.');
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    try {
+      await _ensureCsrfToken();
+    } on ApiException catch (error) {
+      // A CSRF failure cannot determine the result of an earlier request.
+      throw ApiException(error.message, isNetworkFailure: error.isNetworkFailure);
+    }
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    final result = await _request(method: 'POST', path: '/api/users/$userId/developer/adjust',
+      withCsrf: true, body: {'bonusId': bonusId, 'delta': delta, 'operationId': operationId});
+    _checkEpoch(epoch);
+    if (result['ok'] != true) throw const ApiException('Не подтверждён результат операции.');
+  }
+
   Future<void> _ensureCsrfToken() async {
     if (_csrfToken == null || _csrfToken!.isEmpty) {
       await _refreshCsrfToken();
@@ -908,9 +953,9 @@ class ApiClient {
   }) async {
     final epoch = _sessionEpoch;
     try {
-      final normalizedBaseUrl = _baseUrl.endsWith('/')
-          ? _baseUrl.substring(0, _baseUrl.length - 1)
-          : _baseUrl;
+      if (_switchingServer) throw const ApiException('Адрес сервера изменяется.');
+      final normalizedBaseUrl = (await serverUrl()).replaceFirst(RegExp(r'/+$'), '');
+      _checkEpoch(epoch);
 
       final uri = Uri.parse('$normalizedBaseUrl$path');
       final request = await _httpClient

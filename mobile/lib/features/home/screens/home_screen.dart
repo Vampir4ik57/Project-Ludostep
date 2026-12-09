@@ -8,6 +8,8 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/network/server_config.dart';
+import '../../developer/developer_screen.dart';
 import '../../onboarding/screens/welcome_screen.dart';
 import '../../profile/widgets/profile_panel.dart';
 import '../../profile/services/app_settings_preferences.dart';
@@ -19,6 +21,7 @@ import '../../step_tracking/services/step_sync_service.dart';
 import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
+import '../../step_tracking/repositories/step_attribution_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
 import '../../inventory/screens/inventory_screen.dart';
@@ -73,24 +76,27 @@ class _HomeScreenState extends State<HomeScreen>
     keepScrollOffset: false,
   );
 
-  final _stepService = StepTrackingService(
-    HealthConnectStepSource(), StepRepository.instance,
+  late final _stepService = StepTrackingService(
+    HealthConnectStepSource(), _ForegroundStepRepository((id) =>
+      mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == id),
   );
+
   Timer? _stepTimer;
   StreamSubscription<List<ConnectivityResult>>? _networkSubscription;
   int _networkRevision = 0;
   bool _networkActive = true;
-  final _stepSync = StepSyncCoordinator(StepSyncRuntime.run);
+  late final _stepSync = StepSyncCoordinator(_syncStepsAndResources);
+  int? _resourceBalance;
+  int _resourceReadRevision = 0;
+  Future<void>? _stepRefresh;
   bool _syncScheduled = false;
   bool _schedulingSync = false;
-  bool _refreshingSteps = false;
   bool _backgroundScheduled = false;
   bool _backgroundChecked = false;
   bool _configuringBackground = false;
   String? _lastStepHistoryDate;
   int? _lastStepHistoryUser;
   int _stepsToday = 0;
-  int _resourceBalance = 0;
   bool _isLoadingSteps = true;
   String? _stepsError;
 
@@ -102,6 +108,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _homeScrollPauseReached = false;
   bool _allowHomeScrollPastPause = false;
   bool _isLoggingOut = false;
+  bool _reauthDialogOpen = false;
   late final AnimationController _operationFeedbackController;
   OverlayEntry? _operationFeedbackEntry;
   Timer? _operationFeedbackTimer;
@@ -136,8 +143,12 @@ class _HomeScreenState extends State<HomeScreen>
     _networkRevision++;
     if (!mounted || _isLoggingOut || !_networkActive) return;
     final online = results.any((r) => r != ConnectivityResult.none);
+    if (!online) {
+      ApiClient.instance.networkLost();
+      setState(() {});
+    }
     if (_stepSync.networkChanged(online)) {
-      unawaited(_loadSteps());
+      unawaited(_finishStepRefresh());
     }
   }
 
@@ -147,14 +158,17 @@ class _HomeScreenState extends State<HomeScreen>
       final results = await Connectivity().checkConnectivity();
       if (mounted && !_isLoggingOut && _networkActive &&
           revision == _networkRevision) {
-        _stepSync.networkChanged(
-          results.any((r) => r != ConnectivityResult.none),
-        );
+        final online = results.any((r) => r != ConnectivityResult.none);
+        if (!online) {
+          ApiClient.instance.networkLost();
+          setState(() {});
+        }
+        _stepSync.networkChanged(online);
       }
     } catch (error) {
       debugPrint('LudoStep connectivity: ${error.runtimeType}');
     }
-    if (mounted && !_isLoggingOut && _networkActive) await _loadSteps();
+    if (mounted && !_isLoggingOut && _networkActive) await _finishStepRefresh();
   }
 
   void _stopNetworkListener() {
@@ -272,14 +286,77 @@ class _HomeScreenState extends State<HomeScreen>
   // HEALTH CONNECT
   // ==========================================
 
-  Future<void> _loadSteps() async {
-    if (!mounted || _refreshingSteps || _isLoggingOut) return;
+  Future<void> _loadSteps() {
+    if (!mounted || _isLoggingOut) return Future<void>.value();
+    return _stepRefresh ??= _loadStepsOnce().whenComplete(() {
+      _stepRefresh = null;
+    });
+  }
+
+  Future<void> _finishStepRefresh() async {
+    await _loadSteps();
+    final userId = ApiClient.instance.currentUser?.id;
+    if (mounted && !_isLoggingOut && _networkActive && userId != null) {
+      await _stepSync.finishRequested(userId);
+    }
+  }
+
+  Future<bool> _syncStepsAndResources(int userId) async {
+    // Refresh on every scheduled foreground attempt, even if all steps
+    // were already acknowledged (e.g. resource changes on another device).
+    final api = ApiClient.instance;
+    if (api.connection == SessionConnection.expired) {
+      debugPrint('LudoStep sync: skipped (reauthentication required)');
+      return false;
+    }
+    if (api.connection != SessionConnection.online) {
+      try {
+        if (!await api.recoverConnection(userId)) {
+          if (mounted && !_isLoggingOut) setState(() {});
+          if (api.currentUser == null && mounted && !_isLoggingOut) await _logout();
+          return false;
+        }
+      } catch (_) {
+        if (mounted && !_isLoggingOut) setState(() {});
+        return false;
+      }
+    }
+    if (!mounted || _isLoggingOut || api.currentUser?.id != userId) return false;
+    debugPrint('LudoStep foreground sync: starting');
+    final ok = await StepSyncRuntime.run(userId, refreshBalance: true);
+    debugPrint('LudoStep foreground sync: ${ok ? 'completed' : 'retry'}');
+    if (!ok && mounted && !_isLoggingOut && api.currentUser?.id == userId) {
+      // Dedicated background transport does not modify interactive cookies.
+      // Verify an unsuccessful batch to distinguish an expired session from a retry.
+      try { await api.recoverConnection(userId); } catch (_) { /* Retry later. */ }
+      if (api.currentUser == null && mounted && !_isLoggingOut) await _logout();
+    }
+    if (mounted && !_isLoggingOut) setState(() {});
+    await _refreshDisplayedResource(userId);
+    return ok;
+  }
+
+  Future<void> _refreshDisplayedResource(int userId) async {
+    final revision = ++_resourceReadRevision;
+    try {
+      final balance = await ResourceCache.instance.displayBalance(userId);
+      if (mounted && !_isLoggingOut && revision == _resourceReadRevision &&
+          ApiClient.instance.currentUser?.id == userId && balance != _resourceBalance) {
+        setState(() => _resourceBalance = balance);
+      }
+    } catch (error) {
+      debugPrint('LudoStep resources cache: ${error.runtimeType}');
+    }
+  }
+
+  Future<void> _loadStepsOnce() async {
+    if (!mounted || _isLoggingOut) return;
     final userId = ApiClient.instance.currentUser?.id;
     if (userId == null) {
       setState(() { _isLoadingSteps = false; _stepsError = 'Нет пользователя'; });
+      await _logout();
       return;
     }
-    _refreshingSteps = true;
     final now = DateTime.now();
     bool isCurrent() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId &&
         DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
@@ -291,6 +368,7 @@ class _HomeScreenState extends State<HomeScreen>
         _isLoadingSteps = cached == null;
       });
       unawaited(_loadWeeklyHistory(userId));
+      unawaited(_refreshDisplayedResource(userId));
       final day = await _stepService.refreshToday(userId, now);
       if (!isCurrent()) return;
       setState(() { _stepsToday = day.count; _stepsError = null; });
@@ -310,15 +388,18 @@ class _HomeScreenState extends State<HomeScreen>
       }
       await _loadWeeklyHistory(userId);
     } catch (error) {
+      debugPrint('LudoStep foreground steps: failed (${error.runtimeType})');
       if (isCurrent()) {
         setState(() { _stepsError = 'Данные не обновлены'; });
       }
     } finally {
-      _refreshingSteps = false;
       if (mounted) setState(() { _isLoadingSteps = false; });
       if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
-        if (_networkActive) unawaited(_stepSync.tick(userId));
-        if (!_syncScheduled && !_schedulingSync) {
+        await _refreshDisplayedResource(userId);
+        if (mounted && !_isLoggingOut && _networkActive) {
+          unawaited(_stepSync.tick(userId));
+        }
+        if (mounted && !_isLoggingOut && !_syncScheduled && !_schedulingSync) {
           unawaited(_scheduleStepSync(userId));
         }
       }
@@ -696,6 +777,25 @@ class _HomeScreenState extends State<HomeScreen>
     {
       await _logout();
     }
+    else if (result == 'developer' && developerModeEnabled)
+    {
+      final userId = ApiClient.instance.currentUser?.id;
+      if (userId == null) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => DeveloperScreen(
+        userId: userId,
+        readHealth: () async {
+          await _loadSteps();
+          return mounted && ApiClient.instance.currentUser?.id == userId && _stepsError == null;
+        },
+        syncSteps: () => _syncStepsAndResources(userId),
+        reauthenticate: _requestReauthentication,
+      )));
+      if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+        await _loadSteps();
+        await _refreshDisplayedResource(userId);
+        if (mounted) setState(() => _tasksRevision++);
+      }
+    }
     else if (result is ProfilePanelFeedback)
     {
       await _loadDailyGoal();
@@ -706,6 +806,28 @@ class _HomeScreenState extends State<HomeScreen>
     else if (result is String)
     {
       _showMessage('Раздел «$result» добавим на следующем этапе.');
+    }
+  }
+
+  Future<void> _requestReauthentication() async {
+    final api = ApiClient.instance;
+    final user = api.currentUser;
+    if (user == null || _isLoggingOut || _reauthDialogOpen) return;
+    _reauthDialogOpen = true;
+    try {
+      final success = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ReauthenticationDialog(user: user),
+      );
+      if (!mounted || _isLoggingOut || api.currentUser?.id != user.id) return;
+      setState(() {});
+      if (success == true) {
+        _stepSync.requestSoon();
+        await _refreshNetworkAndSteps();
+      }
+    } finally {
+      _reauthDialogOpen = false;
     }
   }
 
@@ -843,12 +965,16 @@ class _HomeScreenState extends State<HomeScreen>
 
     // Refresh the tasks tab only if the same account is still active.
     if (mounted && ApiClient.instance.currentUser?.id == userId) {
-      setState(() => _tasksRevision++);
+      await _refreshDisplayedResource(userId);
+      if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
+        setState(() => _tasksRevision++);
+      }
     }
   }
 
   void _selectTab(int index)
   {
+    final enteringWheel = index == 1 && _selectedIndex != 1;
     // The home scroll pause belongs to the home tab only. Reset both flags
     // whenever the user changes tabs so a previous pause/continue gesture
     // cannot leak into the next visit to the home page.
@@ -863,6 +989,10 @@ class _HomeScreenState extends State<HomeScreen>
       _selectedIndex = index;
     });
 
+    if (enteringWheel) {
+      _stepSync.requestSoon();
+      unawaited(_finishStepRefresh());
+    }
     if (index == 2)
     {
       _loadSteps();
@@ -1491,6 +1621,7 @@ class _HomeScreenState extends State<HomeScreen>
               isLoading: _isLoadingSteps,
               date: _getTodayDate(),
               shortDate: _getShortDate(),
+              resourceBalance: _resourceBalance == null ? null : _formatNumber(_resourceBalance!),
               progressLabel: _isLoadingSteps ? '...' : _getProgressLabel(),
               onInventoryPressed: _openInventory,
               onProfilePressed: ()
@@ -1664,6 +1795,7 @@ class _HomeScreenState extends State<HomeScreen>
     required IconData icon,
     required String title,
     required String description,
+    bool showResourceBalance = false,
   })
   {
     return Center(
@@ -1672,6 +1804,10 @@ class _HomeScreenState extends State<HomeScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (showResourceBalance) ...[
+              _ResourceBalanceBadge(value: _resourceBalance == null ? null : _formatNumber(_resourceBalance!)),
+              const SizedBox(height: 18),
+            ],
             Icon(
               icon,
               color: _HomeColors.mint,
@@ -1737,6 +1873,7 @@ class _HomeScreenState extends State<HomeScreen>
         page = _buildPlaceholderPage(
           icon: Icons.casino_outlined,
           title: 'Колесо приключений',
+          showResourceBalance: true,
           description: 'Здесь можно будет тратить игровые '
               'ресурсы и получать награды.',
         );
@@ -1782,7 +1919,32 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
             ),
-            SafeArea(child: page),
+            SafeArea(child: Column(
+              children: [
+                if (ApiClient.instance.connection != SessionConnection.online)
+                  Material(
+                    color: _HomeColors.surface,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+                      child: Row(children: [
+                        const Icon(Icons.cloud_off_rounded, size: 15, color: _HomeColors.secondary),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(
+                          switch (ApiClient.instance.connection) {
+                            SessionConnection.expired => 'Требуется повторный вход',
+                            SessionConnection.offline => 'Нет соединения',
+                            _ => 'Сервер недоступен',
+                          },
+                          style: const TextStyle(fontSize: 12, color: _HomeColors.secondary),
+                        )),
+                        if (ApiClient.instance.connection == SessionConnection.expired)
+                          TextButton(onPressed: _isLoggingOut ? null : _requestReauthentication, child: const Text('Войти')),
+                      ]),
+                    ),
+                  ),
+                Expanded(child: page),
+              ],
+            )),
           ],
         ),
         bottomNavigationBar: _buildBottomNavigation(),
@@ -2446,6 +2608,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
   final double expandedCircleSize;
   final double collapsedCircleSize;
   final int steps;
+  final String? resourceBalance;
   final int dailyGoal;
   final bool isLoading;
   final String date;
@@ -2460,6 +2623,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
     required this.expandedCircleSize,
     required this.collapsedCircleSize,
     required this.steps,
+    required this.resourceBalance,
     required this.dailyGoal,
     required this.isLoading,
     required this.date,
@@ -2510,6 +2674,12 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
                     icon: const _InventoryIcon(),
                     onPressed: onInventoryPressed,
                   ),
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: _ResourceBalanceBadge(value: resourceBalance),
+                    ),
+                  ),
                   _HeaderButton(
                     icon: const _ProfileIcon(),
                     onPressed: onProfilePressed,
@@ -2543,6 +2713,7 @@ class _HomeHeaderDelegate extends SliverPersistentHeaderDelegate
     return oldDelegate.expandedCircleSize != expandedCircleSize ||
         oldDelegate.collapsedCircleSize != collapsedCircleSize ||
         oldDelegate.steps != steps ||
+        oldDelegate.resourceBalance != resourceBalance ||
         oldDelegate.dailyGoal != dailyGoal ||
         oldDelegate.isLoading != isLoading ||
         oldDelegate.date != date ||
@@ -3320,5 +3491,87 @@ class _WeeklyChartPainter extends CustomPainter {
       if (oldDelegate.values[i] != values[i]) return true;
     }
     return false;
+  }
+}
+
+class _ReauthenticationDialog extends StatefulWidget {
+  const _ReauthenticationDialog({required this.user});
+  final LudoUser user;
+
+  @override
+  State<_ReauthenticationDialog> createState() => _ReauthenticationDialogState();
+}
+
+class _ReauthenticationDialogState extends State<_ReauthenticationDialog> {
+  final _password = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    if (_password.text.isEmpty) {
+      setState(() => _error = 'Введите пароль.');
+      return;
+    }
+    setState(() { _busy = true; _error = null; });
+    try {
+      await ApiClient.instance.reauthenticate(userId: widget.user.id, password: _password.text);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error is ApiException ? error.message : 'Не удалось войти. Попробуйте ещё раз.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_busy,
+    child: AlertDialog(
+      title: const Text('Повторный вход'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.user.email),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _password,
+            obscureText: true,
+            enabled: !_busy,
+            autocorrect: false,
+            enableSuggestions: false,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(labelText: 'Пароль', errorText: _error),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Позже')),
+        FilledButton(onPressed: _busy ? null : _submit,
+          child: Text(_busy ? 'Вход…' : 'Войти')),
+      ],
+    ),
+  );
+}
+
+
+class _ForegroundStepRepository extends StepRepository {
+  _ForegroundStepRepository(this.isCurrent);
+  final bool Function(int) isCurrent;
+
+  @override
+  Future<DailySteps> save(DailySteps day, {StepReadScope? scope}) async {
+    if (!isCurrent(day.userId)) throw StateError('Step collection session changed');
+    return super.save(day, scope: scope);
   }
 }
