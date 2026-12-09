@@ -23,7 +23,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = "ludostep.dev-mode=true")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional
@@ -53,6 +53,71 @@ class BonusInventoryIntegrationTest {
     private int quantity(long user, long bonus) {
         return bonuses.inventory(user).bonuses().stream().filter(b -> b.bonus().id() == bonus)
                 .findFirst().orElseThrow().quantity();
+    }
+
+    @Autowired com.ludostep.backend.service.DeveloperService developer;
+
+    @Test void developerAdjustmentsAreAtomicAndIdempotent() {
+        UUID op = UUID.randomUUID();
+        long other = account(), bonus = bonus("STREAK_FREEZE");
+        developer.adjust(userId, null, 100, op);
+        developer.adjust(userId, null, 100, op);
+        developer.adjust(userId, null, -30, UUID.randomUUID());
+        assertEquals(70, resources.balance(userId).balance());
+        assertEquals(0, resources.balance(other).balance());
+        assertThrows(ResponseStatusException.class,
+                () -> developer.adjust(userId, null, -71, UUID.randomUUID()));
+        assertThrows(ResponseStatusException.class,
+                () -> developer.adjust(userId, bonus, 1, op));
+        UUID grant = UUID.randomUUID();
+        developer.adjust(userId, bonus, 3, grant);
+        developer.adjust(userId, bonus, 3, grant);
+        developer.adjust(userId, bonus, -1, UUID.randomUUID());
+        assertEquals(2, quantity(userId, bonus));
+        assertEquals(0, quantity(other, bonus));
+        assertThrows(ResponseStatusException.class,
+                () -> developer.adjust(userId, bonus, -3, UUID.randomUUID()));
+        assertEquals(2, quantity(userId, bonus));
+    }
+
+    @Test void developerAdjustmentsCoverAllBonusTypesAndDoNotCancelActivations() {
+        for (var bonus : bonuses.catalog()) {
+            developer.adjust(userId, bonus.id(), 2, UUID.randomUUID());
+            developer.adjust(userId, bonus.id(), -1, UUID.randomUUID());
+            assertEquals(1, quantity(userId, bonus.id()));
+        }
+        long bonus = bonus("MULTIPLIER_15_1D");
+        bonuses.activate(userId, bonus, today, UUID.randomUUID());
+        developer.adjust(userId, bonus, 1, UUID.randomUUID());
+        developer.adjust(userId, bonus, -1, UUID.randomUUID());
+        assertEquals(1, bonuses.activations(userId).size());
+        assertEquals(0, quantity(userId, bonus));
+    }
+
+    @Test void developerResourceAdjustmentsDoNotChangeDailyStepAccrual() {
+        steps.sync(userId, today, 1000);
+        developer.adjust(userId, null, 100, UUID.randomUUID());
+        developer.adjust(userId, null, -30, UUID.randomUUID());
+        steps.sync(userId, today, 1100);
+        var balance = resources.balance(userId);
+        assertEquals(81, balance.balance());
+        assertEquals(111, balance.earnTotal());
+        assertEquals(30, balance.spentTotal());
+        assertEquals(11L, resources.snapshot(userId).days().getFirst().creditedResource());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM resource_transactions " +
+                "WHERE user_id=? AND transaction_type='adjustment'", Integer.class, userId));
+    }
+
+    @Test void developerEndpointRequiresOwnerAndCsrf() throws Exception {
+        String path = "/api/users/" + userId + "/developer/adjust";
+        String body = "{\"delta\":50,\"operationId\":\"" + UUID.randomUUID() + "\"}";
+        mvc.perform(post(path).with(user(Long.toString(account()))).with(csrf())
+                .contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(post(path).with(user(Long.toString(userId)))
+                .contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(post(path).with(user(Long.toString(userId))).with(csrf())
+                .contentType("application/json").content(body)).andExpect(status().isOk());
+        assertEquals(50, resources.balance(userId).balance());
     }
 
     @Test void catalogAndZeroQuantities() {

@@ -32,7 +32,6 @@ class UserControllerTest {
     @Test
     void getUserById_shouldReturnUser_whenUserExists() throws Exception {
         User user = new User();
-        user.setUsername("test-user");
         user.setDisplayName("TestUser");
         user.setEmail("test@example.com");
 
@@ -47,7 +46,7 @@ class UserControllerTest {
     }
 
     @Test
-    void registrationAcceptsUsernameWithoutDisplayName() throws Exception {
+    void registrationAcceptsDisplayNameWithoutUsername() throws Exception {
         org.mockito.Mockito.when(userService.register(org.mockito.ArgumentMatchers.any()))
                 .thenAnswer(invocation -> {
                     var request = invocation.getArgument(
@@ -55,18 +54,17 @@ class UserControllerTest {
                             com.ludostep.backend.dto.UserRegistrationRequest.class
                     );
                     User user = new User();
-                    user.setUsername(request.username());
+                    user.setDisplayName(request.displayName());
                     user.setEmail(request.email());
-                    user.setDisplayName(null);
                     return user;
                 });
 
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/users")
                         .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
                         .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"new-player\",\"email\":\"new@example.com\",\"password\":\"password123\"}"))
+                        .content("{\"displayName\":\"new-player\",\"email\":\"new@example.com\",\"password\":\"password123\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.username").value("new-player"))
+                .andExpect(jsonPath("$.username").doesNotExist())
                 .andExpect(jsonPath("$.displayName").value("new-player"));
     }
 

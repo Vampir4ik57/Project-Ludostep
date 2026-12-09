@@ -7,6 +7,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:mobile/core/database/local_database.dart';
 import 'package:mobile/core/database/local_profile_cache.dart';
 import 'package:mobile/core/network/api_client.dart';
+import 'package:mobile/features/developer/developer_adjustments.dart';
 import 'package:mobile/features/inventory/repositories/bonus_cache.dart';
 import 'package:mobile/features/inventory/services/bonus_inventory_service.dart';
 import 'package:mobile/features/resources/repositories/resource_cache.dart';
@@ -24,6 +25,10 @@ void main() {
   late HttpServer server;
   late ApiClient api;
   late BonusInventoryService service;
+  late DeveloperAdjustments developer;
+  late List<Map<String, dynamic>> devRequests;
+  late Set<String> devOperations;
+  late int devBalance;
   late BonusCache cache;
   late ResourceCache resources;
   late bool network, loseResponse, reject;
@@ -36,14 +41,14 @@ void main() {
     path = '${await getDatabasesPath()}/ludostep-bonus-api-$unique.db';
     prefix = 'ludostep.test.bonus.$unique';
     print('[integration] opening isolated SQLCipher database');
-    db = await openDatabase(path, password: 'isolated-bonus-api-key', version: 5,
+    db = await openDatabase(path, password: 'isolated-bonus-api-key', version: 6,
       singleInstance: false, onConfigure: (db) async {
         print('[integration] SQLCipher onConfigure');
         await db.execute('PRAGMA foreign_keys = ON');
         print('[integration] SQLCipher onConfigure complete');
       }, onCreate: (db, _) async {
         print('[integration] SQLCipher create schema');
-        await LocalDatabase.createSchema(db);
+        await LocalDatabase.createSchema(db, version: 6);
         print('[integration] SQLCipher create schema complete');
       });
     print('[integration] SQLCipher open complete');
@@ -56,6 +61,7 @@ void main() {
     print('[integration] secure storage written');
     network = true; loseResponse = false; reject = false;
     quantity = 2; posts = 0; previews = 0; activation = null; postedIds = [];
+    devRequests = []; devOperations = {}; devBalance = 0;
     cache = BonusCache(openDatabase: () async => db);
     resources = ResourceCache(openDatabase: () async => db);
     print('[integration] binding loopback HTTP server');
@@ -83,6 +89,24 @@ void main() {
           data = snapshot();
         } else if (uri == '/api/users/$user/bonuses') {
           data = inventoryFixture(quantity: quantity, activations: [if (activation != null) activation!]);
+        } else if (uri == '/api/users/$user/developer/adjust') {
+          final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, dynamic>;
+          if (request.method != 'POST' || request.headers.value('X-CSRF-TOKEN') != 'csrf') {
+            response.statusCode = 403;
+          } else {
+            devRequests.add(body);
+            if (reject) {
+              response.statusCode = 409;
+            } else {
+              if (devOperations.add(body['operationId'] as String)) {
+                final delta = body['delta'] as int;
+                if (body['bonusId'] == null) { devBalance += delta; }
+                else { quantity += delta; }
+              }
+              if (loseResponse) { loseResponse = false; response.statusCode = 503; }
+              else { data = {'ok': true}; }
+            }
+          }
         } else if (uri == '/api/users/$user/bonuses/1/preview' || uri == '/api/users/$user/bonuses/1/activate') {
           final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
           if (request.method != 'POST' || request.headers.value('X-CSRF-TOKEN') != 'csrf') {
@@ -125,6 +149,7 @@ void main() {
     api = ApiClient.forTesting(baseUrl: 'http://127.0.0.1:${server.port}', storagePrefix: prefix,
       checkConnectivity: () async => [network ? ConnectivityResult.wifi : ConnectivityResult.none], profileCache: profileCache);
     service = BonusInventoryService(api: api, cache: cache, resources: resources);
+    developer = DeveloperAdjustments(api: api, openDatabase: () async => db, resources: resources);
   }
   Future<void> cleanup() async {
     api.closeForTesting();
@@ -227,4 +252,41 @@ void main() {
     expect(posts, 0);
     expect(await cache.pending(102), isNull);
   });
+
+  deviceTest('DEV adjustment uses CSRF and preserves the same UUID after a lost response', () async {
+    loseResponse = true;
+    await expectLater(developer.adjust(user, null, 50), throwsA(isA<ApiException>()));
+    final pending = await developer.pending(user);
+    expect(pending, isNotNull);
+    expect(devBalance, 50);
+    await expectLater(developer.adjust(user, 1, 1), throwsStateError);
+    expect(devRequests, hasLength(1));
+    await developer.retry(user);
+    final operationId = pending!.operationId;
+    expect(devRequests.map((r) => r['operationId']), [operationId, operationId]);
+    expect(devBalance, 50);
+    expect(await developer.pending(user), isNull);
+    await developer.adjust(user, null, -20);
+    expect(devBalance, 30);
+    await developer.adjust(user, 1, 3);
+    await developer.adjust(user, 1, -1);
+    expect(quantity, 4);
+    expect(await developer.pending(user), isNull);
+    expect(await resources.needsRefresh(user), isTrue);
+  });
+
+  deviceTest('DEV adjustment rejects offline, wrong owner and definite conflict', () async {
+    await expectLater(developer.adjust(102, null, 1), throwsA(isA<ApiException>()));
+    network = false;
+    await expectLater(developer.adjust(user, null, 1), throwsA(isA<ApiException>()));
+    expect(devRequests, isEmpty);
+    expect(await developer.pending(user), isNull);
+    network = true;
+    reject = true;
+    await expectLater(developer.adjust(user, null, -1), throwsA(isA<ApiException>()));
+    expect(devRequests, hasLength(1));
+    expect(await developer.pending(user), isNull);
+    expect(devBalance, 0);
+  });
+
 }

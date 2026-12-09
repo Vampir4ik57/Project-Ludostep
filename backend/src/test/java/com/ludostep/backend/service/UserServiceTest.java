@@ -71,8 +71,6 @@ class UserServiceTest {
                 null
         );
 
-        when(userRepository.existsByUsername("test-user"))
-                .thenReturn(false);
         when(userRepository.existsByEmail("test@example.com"))
                 .thenReturn(false);
 
@@ -84,8 +82,7 @@ class UserServiceTest {
 
         User result = userService.register(request);
 
-        assertEquals("test-user", result.getUsername());
-        assertNull(result.getDisplayName());
+        assertEquals("test-user", result.getDisplayName());
         assertEquals("test@example.com", result.getEmail());
         assertEquals("bcrypt-hash", result.getPasswordHash());
 
@@ -103,8 +100,6 @@ class UserServiceTest {
                 null
         );
 
-        when(userRepository.existsByUsername("another-user"))
-                .thenReturn(false);
         when(userRepository.existsByEmail("test@example.com"))
                 .thenReturn(true);
 

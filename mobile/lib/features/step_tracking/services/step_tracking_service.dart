@@ -42,7 +42,7 @@ class StepTrackingService {
       return null;
     }
     // Do not decrease an already credited total (server uses GREATEST).
-    if (cached != null && cached.count > count) count = cached.count;
+    if (cached != null && cached.realCount > count) count = cached.realCount;
     return repository.save(DailySteps(userId: userId, date: date, count: count,
       updatedAt: readStartedAt, source: source.id), scope: scope);
   }

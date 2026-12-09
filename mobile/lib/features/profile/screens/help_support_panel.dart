@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../core/network/server_config.dart';
 
 class HelpSupportPanelResult {
   const HelpSupportPanelResult({
     required this.message,
     this.isError = false,
+    this.openDeveloper = false,
   });
 
   final String message;
   final bool isError;
+  final bool openDeveloper;
 }
 
 class HelpSupportPanel extends StatefulWidget {
@@ -449,6 +452,10 @@ class _HelpSupportPanelState extends State<HelpSupportPanel> {
 
     controller.dispose();
     if (!mounted || message == null) return;
+    if (developerModeEnabled && isBugReport && message == '??open&dev&mod??') {
+      Navigator.of(context).pop(const HelpSupportPanelResult(message: '', openDeveloper: true));
+      return;
+    }
 
     final subject = isBugReport ? 'Отчёт об ошибке' : 'Обращение в поддержку';
     final preparedMessage = 'Ludo-Step — $subject\n\n$message';

@@ -5,10 +5,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 public record UpdateAccountRequest(
-        @NotBlank(message = "Username is required")
-        @Size(min = 3, max = 50, message = "Username must contain between 3 and 50 characters")
-        String username,
-
+        @NotBlank(message = "Display name is required")
         @Size(max = 50, message = "Display name must not exceed 50 characters")
         String displayName,
 

@@ -871,6 +871,10 @@ class _ProfilePanelState extends State<ProfilePanel> {
     );
 
     if (result != null && context.mounted) {
+      if (result.openDeveloper) {
+        Navigator.of(context).pop('developer');
+        return;
+      }
       Navigator.of(context).pop(
         ProfilePanelFeedback(
           message: result.message,

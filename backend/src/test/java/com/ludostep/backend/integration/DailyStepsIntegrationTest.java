@@ -32,8 +32,7 @@ class DailyStepsIntegrationTest {
     private long createUser() {
         String name = "steps-" + UUID.randomUUID();
         User u = new User();
-        u.setUsername(name);
-        u.setDisplayName(null);
+        u.setDisplayName(name);
         u.setEmail(name + "@example.com");
         u.setPasswordHash("test-hash");
         return users.saveAndFlush(u).getId();
@@ -76,15 +75,15 @@ class DailyStepsIntegrationTest {
     private record Account(long id, MockHttpSession session) {}
 
     private Account registerAndLogin() throws Exception {
-        String username = "steps-" + UUID.randomUUID();
-        String email = username + "@example.com";
+        String displayName = "Same player";
+        String email = "steps-" + UUID.randomUUID() + "@example.com";
         mvc.perform(post("/api/users").with(csrf()).contentType("application/json")
                 .content("""
-                        {"username":"%s","email":"%s","password":"password123"}
-                        """.formatted(username, email)))
+                        {"displayName":"%s","email":"%s","password":"password123"}
+                        """.formatted(displayName, email)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.username").value(username))
-                .andExpect(jsonPath("$.displayName").value(username));
+                .andExpect(jsonPath("$.username").doesNotExist())
+                .andExpect(jsonPath("$.displayName").value(displayName));
         long id = users.findByEmail(email).orElseThrow().getId();
         var session = (MockHttpSession) mvc.perform(post("/api/users/login").with(csrf())
                 .contentType("application/json")

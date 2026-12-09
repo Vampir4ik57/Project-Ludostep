@@ -4,11 +4,13 @@ class DailySteps {
   const DailySteps({required this.userId, required this.date,
     required this.count, required this.updatedAt, required this.source,
     this.createdAt, this.syncedAt, this.syncedStepCount,
-    this.syncStatus = StepSyncStatus.pending});
+    this.syncStatus = StepSyncStatus.pending, this.devSteps = 0});
 
   final int userId;
   final String date;
   final int count;
+  final int devSteps;
+  int get realCount => count - devSteps;
   final DateTime updatedAt;
   final String source;
   final DateTime? createdAt;
@@ -21,6 +23,7 @@ class DailySteps {
 
   Map<String, Object?> toMap() => {
     'user_id': userId, 'step_date': date, 'step_count': count,
+    if (devSteps != 0) 'dev_steps': devSteps,
     'updated_at': updatedAt.toUtc().toIso8601String(), 'source': source,
     'created_at': (createdAt ?? updatedAt).toUtc().toIso8601String(),
     'synced_at': syncedAt?.toUtc().toIso8601String(),
@@ -31,6 +34,7 @@ class DailySteps {
   factory DailySteps.fromMap(Map<String, Object?> row) => DailySteps(
     userId: row['user_id'] as int, date: row['step_date'] as String,
     count: row['step_count'] as int,
+    devSteps: row['dev_steps'] as int? ?? 0,
     updatedAt: DateTime.parse(row['updated_at'] as String),
     source: row['source'] as String,
     createdAt: DateTime.parse(row['created_at'] as String),
