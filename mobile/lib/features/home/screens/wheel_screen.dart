@@ -250,6 +250,22 @@ class _WheelScreenState extends State<WheelScreen>
     setState(() => _isSpinning = true);
 
     try {
+      // If the displayed balance is below the cost, refresh it first. This
+      // avoids showing a stale warning after a background step sync or reward.
+      final knownBalance = _serverBalance ?? widget.resourceBalance;
+      if (knownBalance != null && knownBalance < _spinCost) {
+        final freshBalance = await _fetchAndApplyWheelBalance(userId);
+        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+        if (freshBalance != null && freshBalance < _spinCost) {
+          setState(() => _isSpinning = false);
+          _showInsufficientResourcesNotice(
+            requiredAmount: _spinCost,
+            availableAmount: freshBalance,
+          );
+          return;
+        }
+      }
+
       final operationId = await _pendingOperationId(userId);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
 
@@ -294,6 +310,25 @@ class _WheelScreenState extends State<WheelScreen>
       if ([400, 403, 404, 409, 422].contains(error.statusCode)) {
         await _clearPendingOperation(userId);
       }
+
+      if (_isInsufficientResourcesError(error)) {
+        // The server is authoritative: a concurrent transaction may have
+        // changed the balance after the screen was opened.
+        int? available;
+        try {
+          available = await _fetchAndApplyWheelBalance(userId);
+        } catch (refreshError) {
+          debugPrint('Wheel balance refresh after insufficient resources failed: ${refreshError.runtimeType}');
+        }
+        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+        setState(() => _isSpinning = false);
+        _showInsufficientResourcesNotice(
+          requiredAmount: _spinCost,
+          availableAmount: available,
+        );
+        return;
+      }
+
       if (!mounted) return;
       setState(() => _isSpinning = false);
       _showMessage(error.message);
@@ -304,6 +339,294 @@ class _WheelScreenState extends State<WheelScreen>
           ? error.message
           : 'Не удалось выполнить вращение. Повтори попытку.');
     }
+  }
+
+  bool _isInsufficientResourcesError(ApiException error) {
+    // ResourceService may return this business error with different 4xx
+    // statuses depending on the endpoint/advice handler. Detect the semantic
+    // error instead of relying on HTTP 409 only.
+    final message = error.message
+        .toLowerCase()
+        .replaceAll('_', ' ')
+        .replaceAll('-', ' ');
+    final saysInsufficient = message.contains('insufficient') ||
+        message.contains('not enough') ||
+        message.contains('недостаточно') ||
+        message.contains('не хватает');
+    final mentionsResources = message.contains('resource') ||
+        message.contains('ресурс') ||
+        message.contains('оо') ||
+        message.contains('exchange point');
+    return saysInsufficient && mentionsResources;
+  }
+
+  Future<int?> _fetchAndApplyWheelBalance(int userId) async {
+    final info = await ApiClient.instance.getWheelInfo(userId);
+    if (!mounted || ApiClient.instance.currentUser?.id != userId) return null;
+
+    final balance = info['resourceBalance'];
+    final cost = info['spinCost'];
+    if (balance is! int || cost is! int || cost <= 0) {
+      throw const FormatException('Не удалось обновить баланс колеса.');
+    }
+
+    setState(() {
+      _serverBalance = balance;
+      _spinCost = cost;
+    });
+    widget.onResourceBalanceChanged?.call(balance);
+    return balance;
+  }
+
+  void _showInsufficientResourcesNotice({
+    required int requiredAmount,
+    required int? availableAmount,
+  }) {
+    if (!mounted) return;
+
+    final shortage = availableAmount == null
+        ? null
+        : (requiredAmount > availableAmount
+            ? requiredAmount - availableAmount
+            : 0);
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) {
+        final gold = const Color(0xFFFFD36A);
+        final emerald = const Color(0xFF176B49);
+        final hasConfirmedShortage = shortage != null && shortage > 0;
+
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Container(
+            width: 360,
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF176B49),
+                  Color(0xFF104B37),
+                  Color(0xFF0B392B),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: gold.withValues(alpha: 0.9),
+                width: 1.4,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF000000).withValues(alpha: 0.38),
+                  blurRadius: 28,
+                  offset: const Offset(0, 14),
+                ),
+                BoxShadow(
+                  color: emerald.withValues(alpha: 0.32),
+                  blurRadius: 24,
+                  spreadRadius: 1,
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFFFFE6A1), Color(0xFFE9AC3D)],
+                        ),
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: gold.withValues(alpha: 0.28),
+                            blurRadius: 14,
+                            spreadRadius: 1,
+                          ),
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.account_balance_wallet_rounded,
+                        color: Color(0xFF17432F),
+                        size: 25,
+                      ),
+                    ),
+                    const SizedBox(width: 13),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Не хватает ОО',
+                            style: TextStyle(
+                              color: Color(0xFFFFF8E8),
+                              fontSize: 19,
+                              height: 1.1,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            'Колесо пока не готово к вращению',
+                            style: TextStyle(
+                              color: Color(0xFFD8F0E2),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Закрыть',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Color(0xFFE7F4EA),
+                        size: 21,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(15),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF062C20).withValues(alpha: 0.42),
+                    borderRadius: BorderRadius.circular(17),
+                    border: Border.all(
+                      color: const Color(0xFFB4E7C5).withValues(alpha: 0.24),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      _buildResourceNoticeValue(
+                        label: 'Стоимость вращения',
+                        value: '${_formatNumber(requiredAmount)} ОО',
+                      ),
+                      const SizedBox(height: 12),
+                      _buildResourceNoticeValue(
+                        label: 'Твой баланс',
+                        value: availableAmount == null
+                            ? 'Не удалось обновить'
+                            : '${_formatNumber(availableAmount)} ОО',
+                      ),
+                      if (hasConfirmedShortage) ...[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 12),
+                          child: Divider(
+                            height: 1,
+                            color: Color(0x4DFFFFFF),
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Не хватает',
+                                style: TextStyle(
+                                  color: Color(0xFFE6F4E9),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '${_formatNumber(shortage)} ОО',
+                              style: TextStyle(
+                                color: gold,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ] else if (availableAmount == null) ...[
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Не удалось подтвердить баланс. Проверь подключение и попробуй ещё раз.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Color(0xFFFFE8B4),
+                            fontSize: 12,
+                            height: 1.35,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 17),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: gold,
+                      foregroundColor: const Color(0xFF173B2B),
+                      elevation: 3,
+                      shadowColor: gold.withValues(alpha: 0.3),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: const Text(
+                      'Понятно',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildResourceNoticeValue({
+    required String label,
+    required String value,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: Color(0xFFD8EDE0),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          value,
+          textAlign: TextAlign.end,
+          style: const TextStyle(
+            color: Color(0xFFFFFCF2),
+            fontSize: 14,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+      ],
+    );
   }
 
   Future<void> _animateToSector(int selectedIndex) async {
