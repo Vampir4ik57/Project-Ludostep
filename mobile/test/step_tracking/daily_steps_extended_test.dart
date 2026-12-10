@@ -13,6 +13,17 @@ void main() {
       expect(day.toMap()['sync_status'], status.name.toUpperCase());
     });
   }
+
+  test('Reads frozen legacy count from the database row', () {
+    final day = DailySteps(userId: 7, date: '2026-12-04', count: 1250,
+      source: 'health_connect', updatedAt: DateTime.utc(2026, 12, 4));
+    final restored = DailySteps.fromMap({
+      ...day.toMap(),
+      'legacy_step_count': 1000,
+    });
+    expect(restored.legacyStepCount, 1000);
+    expect(restored.count, 1250);
+  });
   test('Timestamp is stored in UTC', () {
     final time = DateTime(2026, 12, 4, 13);
     final day = DailySteps(userId: 1, date: '2026-12-04', count: 0,

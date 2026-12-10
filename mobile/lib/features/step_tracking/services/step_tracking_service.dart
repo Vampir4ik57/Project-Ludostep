@@ -29,7 +29,12 @@ class StepTrackingService {
     final windows = await attribution.intervals(userId, start, end);
     final cached = await repository.getDay(userId, date);
     if (windows.isEmpty && !createEmpty) return cached;
-    var count = await attribution.legacyCount(userId, date);
+    // getDay() already reads the complete row, including the frozen legacy
+    // count. Reuse it instead of issuing a second SELECT against the same
+    // table: another engine (WorkManager) may begin a write between those
+    // reads. Keep the fallback for in-memory repositories used by tests.
+    var count = cached?.legacyStepCount ??
+        (cached == null ? 0 : await attribution.legacyCount(userId, date));
     for (final (from, to) in windows) {
       final steps = await source.readSteps(from, to);
       if (steps == null || steps < 0) return null;

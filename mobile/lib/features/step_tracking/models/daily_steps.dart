@@ -4,12 +4,16 @@ class DailySteps {
   const DailySteps({required this.userId, required this.date,
     required this.count, required this.updatedAt, required this.source,
     this.createdAt, this.syncedAt, this.syncedStepCount,
-    this.syncStatus = StepSyncStatus.pending, this.devSteps = 0});
+    this.syncStatus = StepSyncStatus.pending, this.devSteps = 0,
+    this.legacyStepCount});
 
   final int userId;
   final String date;
   final int count;
   final int devSteps;
+  /// Frozen pre-migration count carried by the existing database row.
+  /// Null means the value was not supplied by an in-memory/test repository.
+  final int? legacyStepCount;
   int get realCount => count - devSteps;
   final DateTime updatedAt;
   final String source;
@@ -35,6 +39,7 @@ class DailySteps {
     userId: row['user_id'] as int, date: row['step_date'] as String,
     count: row['step_count'] as int,
     devSteps: row['dev_steps'] as int? ?? 0,
+    legacyStepCount: row['legacy_step_count'] as int?,
     updatedAt: DateTime.parse(row['updated_at'] as String),
     source: row['source'] as String,
     createdAt: DateTime.parse(row['created_at'] as String),

@@ -44,6 +44,13 @@ class LocalDatabase {
         if (cipher.isEmpty || cipher.first.values.first.toString().isEmpty) {
           throw StateError('SQLCipher недоступен');
         }
+        // Foreground UI and WorkManager use separate Flutter engines, so they
+        // may open independent SQLCipher connections to this same file.
+        // WAL allows readers while another connection writes; busy_timeout
+        // gives concurrent short transactions time to finish instead of
+        // failing immediately with SQLITE_BUSY / database is locked.
+        await db.rawQuery('PRAGMA busy_timeout = 15000');
+        await db.rawQuery('PRAGMA journal_mode = WAL');
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (db, version) => createSchema(db),

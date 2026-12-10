@@ -299,10 +299,8 @@ public class StreakService {
                 (Integer) rs.getObject("reset_notice_freezes_available")), userId);
     }
 
-    private DaySummary summarize(long userId,LocalDate from,LocalDate through,int dailyGoal) {
-
+    private DaySummary summarize(long userId, LocalDate from, LocalDate through, int dailyGoal) {
         Map<LocalDate, Integer> counts = new HashMap<>();
-
         jdbc.query("""
                 SELECT step_date, step_count
                 FROM daily_steps
@@ -313,7 +311,6 @@ public class StreakService {
                     rs.getInt("step_count")
             );
         }, userId, from, through);
-
         return summarizeDays(from, through, counts, dailyGoal);
     }
 

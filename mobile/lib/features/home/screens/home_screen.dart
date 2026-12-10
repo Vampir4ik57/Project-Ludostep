@@ -26,6 +26,7 @@ import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
 import '../../inventory/screens/inventory_screen.dart';
 import '../../inventory/services/bonus_inventory_service.dart';
+import 'wheel_screen.dart';
 import '../../resources/repositories/resource_cache.dart';
 import '../../streaks/models/streak_status.dart';
 
@@ -2041,12 +2042,10 @@ class _HomeScreenState extends State<HomeScreen>
               );
         break;
       case 1:
-        page = _buildPlaceholderPage(
-          icon: Icons.casino_outlined,
-          title: 'Колесо приключений',
-          showResourceBalance: true,
-          description: 'Здесь можно будет тратить игровые '
-              'ресурсы и получать награды.',
+        page = WheelScreen(
+          resourceBalance: _resourceBalance,
+          onInventoryPressed: () => unawaited(_openInventory()),
+          onProfilePressed: () => unawaited(_showProfilePanel()),
         );
         break;
       case 3:
