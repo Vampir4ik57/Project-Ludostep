@@ -31,13 +31,13 @@ class AppearancePreferences {
   factory AppearancePreferences.fromJson(Map<String, dynamic> json) {
     return AppearancePreferences(
       frameId: _safeId(json['frameId'], 'forest_energy', const {
-        'forest_energy', 'bronze',
+        'forest_energy', 'bronze', 'emerald_vine',
       }),
       titleId: _safeId(json['titleId'], 'tracker', const {
-        'tracker', 'novice_conqueror', 'distant_wanderer',
+        'tracker', 'novice_conqueror', 'distant_wanderer', 'lucky',
       }),
       backgroundId: _safeId(json['backgroundId'], 'forest_valley', const {
-        'forest_valley', 'moonlit_night',
+        'forest_valley', 'moonlit_night', 'misty_ruins',
       }),
     );
   }

@@ -74,6 +74,8 @@ flutter:
     - assets/inventory/
     - assets/shared/
     - assets/wheel/
+    - assets/profile_frames/
+    - assets/profile_backgrounds/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

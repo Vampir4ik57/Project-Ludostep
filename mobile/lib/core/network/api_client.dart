@@ -871,6 +871,93 @@ class ApiClient {
     return _request(method: 'GET', path: '/api/users/$userId/bonuses');
   }
 
+  Future<Map<String, dynamic>> getWheelInfo(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final result = await _request(
+      method: 'GET',
+      path: '/api/users/$userId/wheel',
+    );
+    _checkEpoch(epoch);
+    return result;
+  }
+
+  /// Requests one server-authoritative wheel spin. The caller must persist and
+  /// reuse operationId if the result is uncertain (network timeout / lost reply).
+  Future<Map<String, dynamic>> spinWheel({
+    required int userId,
+    required String operationId,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    final result = await _request(
+      method: 'POST',
+      path: '/api/users/$userId/wheel/spin',
+      withCsrf: true,
+      body: <String, dynamic>{'operationId': operationId},
+    );
+    _checkEpoch(epoch);
+    return result;
+  }
+
+  Future<List<Map<String, dynamic>>> getWheelHistory(
+    int userId, {
+    int limit = 20,
+  }) async {
+    final rows = await getWheelHistoryRows(userId, limit: limit);
+    return rows.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+
+  Future<List<dynamic>> getWheelHistoryRows(int userId, {int limit = 20}) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final rows = await _requestList(
+      method: 'GET',
+      path: '/api/users/$userId/wheel/history?limit=$limit',
+    );
+    _checkEpoch(epoch);
+    return rows;
+  }
+
+  Future<Map<String, dynamic>> getProfileCosmetics(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final result = await _request(
+      method: 'GET',
+      path: '/api/users/$userId/profile/cosmetics',
+    );
+    _checkEpoch(epoch);
+    return result;
+  }
+
+  Future<Map<String, dynamic>> updateProfileCosmetics({
+    required int userId,
+    int? frameItemId,
+    int? backgroundItemId,
+    int? titleItemId,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    final result = await _request(
+      method: 'PUT',
+      path: '/api/users/$userId/profile/cosmetics',
+      withCsrf: true,
+      body: <String, dynamic>{
+        'frameItemId': frameItemId,
+        'backgroundItemId': backgroundItemId,
+        'titleItemId': titleItemId,
+      },
+    );
+    _checkEpoch(epoch);
+    return result;
+  }
+
   /// Loads task claims for the current week so rewards remain claimed after
   /// restarting the app or signing in on another device.
   Future<Map<String, dynamic>> getTaskRewardClaims(
@@ -1065,6 +1152,83 @@ class ApiClient {
     final headerName = csrfJson['headerName'];
     if (headerName is String && headerName.isNotEmpty) {
       _csrfHeaderName = headerName;
+    }
+  }
+
+  Future<List<dynamic>> _requestList({
+    required String method,
+    required String path,
+    Map<String, dynamic>? body,
+    bool withCsrf = false,
+  }) async {
+    final epoch = _sessionEpoch;
+    try {
+      if (_switchingServer) throw const ApiException('Адрес сервера изменяется.');
+      final normalizedBaseUrl = (await serverUrl()).replaceFirst(RegExp(r'/+$'), '');
+      _checkEpoch(epoch);
+
+      final request = await _httpClient
+          .openUrl(method, Uri.parse('$normalizedBaseUrl$path'))
+          .timeout(_requestTimeout);
+      if (epoch != _sessionEpoch) {
+        request.done.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+        request.abort();
+        throw const ApiException('Сессия изменена.');
+      }
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (body != null) {
+        request.headers.set(HttpHeaders.contentTypeHeader, 'application/json; charset=utf-8');
+      }
+      if (_cookies.isNotEmpty) {
+        request.headers.set(HttpHeaders.cookieHeader, _cookies.entries
+            .map((entry) => '${entry.key}=${entry.value}').join('; '));
+      }
+      if (withCsrf) {
+        final token = _csrfToken;
+        if (token == null || token.isEmpty) {
+          throw const ApiException('Отсутствует CSRF-токен. Повторите запрос.');
+        }
+        request.headers.set(_csrfHeaderName, token);
+      }
+      if (body != null) request.add(utf8.encode(jsonEncode(body)));
+      final response = await request.close().timeout(_requestTimeout);
+      if (epoch != _sessionEpoch) {
+        await response.drain<void>();
+        throw const ApiException('Сессия изменена.');
+      }
+      await _storeCookies(response.headers, epoch);
+      final responseBody = await utf8.decoder.bind(response).join().timeout(_requestTimeout);
+      _checkEpoch(epoch);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        if (response.statusCode == 401 && currentUser != null && _persistSessionCookie) {
+          await _expireSession(epoch);
+        }
+        if (response.statusCode >= 500) _markUnavailable(epoch);
+        throw ApiException(
+          _extractErrorMessage(responseBody, response.statusCode),
+          statusCode: response.statusCode,
+        );
+      }
+      if (responseBody.trim().isEmpty) return const [];
+      final decoded = jsonDecode(responseBody);
+      if (decoded is List<dynamic>) return decoded;
+      throw const ApiException('Сервер вернул ответ в неизвестном формате.');
+    } on ApiException {
+      rethrow;
+    } on SocketException {
+      _markUnavailable(epoch);
+      throw const ApiException(
+        'Не удалось подключиться к серверу. Проверьте, что backend запущен '
+        'и адрес сервера указан правильно.',
+        isNetworkFailure: true,
+      );
+    } on TimeoutException {
+      _markUnavailable(epoch);
+      throw const ApiException('Сервер не ответил вовремя. Повторите запрос.', isNetworkFailure: true);
+    } catch (error) {
+      _markUnavailable(epoch);
+      throw ApiException('Ошибка запроса: ${error.runtimeType}', isNetworkFailure: true);
     }
   }
 

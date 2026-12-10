@@ -59,7 +59,28 @@ class _ProfilePanelState extends State<ProfilePanel> {
     if (userId == null) return;
 
     try {
-      final loaded = await AppearancePreferencesStore.instance.load(userId);
+      var loaded = await AppearancePreferencesStore.instance.load(userId);
+      try {
+        final cosmetics = await ApiClient.instance.getProfileCosmetics(userId);
+        if (cosmetics['selectedFrameCode'] == 'WHEEL_FRAME_EMERALD_VINE') {
+          loaded = loaded.copyWith(frameId: 'emerald_vine');
+        } else if (loaded.frameId == 'emerald_vine') {
+          loaded = loaded.copyWith(frameId: 'forest_energy');
+        }
+        if (cosmetics['selectedBackgroundCode'] == 'WHEEL_BACKGROUND_MISTY_RUINS') {
+          loaded = loaded.copyWith(backgroundId: 'misty_ruins');
+        } else if (loaded.backgroundId == 'misty_ruins') {
+          loaded = loaded.copyWith(backgroundId: 'forest_valley');
+        }
+        if (cosmetics['selectedTitleCode'] == 'TITLE_LUCKY') {
+          loaded = loaded.copyWith(titleId: 'lucky');
+        } else if (loaded.titleId == 'lucky') {
+          loaded = loaded.copyWith(titleId: 'tracker');
+        }
+        await AppearancePreferencesStore.instance.save(userId, loaded);
+      } catch (serverError) {
+        debugPrint('Server profile cosmetics unavailable: ${serverError.runtimeType}');
+      }
       if (!mounted) return;
       setState(() => _appearancePreferences = loaded);
     } catch (error, stackTrace) {
@@ -70,17 +91,20 @@ class _ProfilePanelState extends State<ProfilePanel> {
 
   String get _selectedFrameName => switch (_appearancePreferences.frameId) {
         'bronze' => 'Бронза',
+        'emerald_vine' => 'Изумрудная лоза',
         _ => 'Лесная энергия',
       };
 
   String get _selectedTitleName => switch (_appearancePreferences.titleId) {
         'novice_conqueror' => 'Покоритель новичков',
         'distant_wanderer' => 'Странник дальних земель',
+        'lucky' => 'Везунчик',
         _ => 'Следопыт неизведанного',
       };
 
   String get _selectedBackgroundName => switch (_appearancePreferences.backgroundId) {
         'moonlit_night' => 'Лунная ночь',
+        'misty_ruins' => 'Затерянные руины',
         _ => 'Лесная долина',
       };
 
@@ -244,7 +268,17 @@ class _ProfilePanelState extends State<ProfilePanel> {
         child: Stack(
           children: [
             Positioned.fill(
-              child: CustomPaint(painter: ProfileBackgroundPainter(styleId: _appearancePreferences.backgroundId)),
+              child: _appearancePreferences.backgroundId == 'misty_ruins'
+                  ? Image.asset(
+                      'assets/profile_backgrounds/misty_ruins.png',
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.high,
+                    )
+                  : CustomPaint(
+                      painter: ProfileBackgroundPainter(
+                        styleId: _appearancePreferences.backgroundId,
+                      ),
+                    ),
             ),
             Positioned.fill(
               child: DecoratedBox(
@@ -278,6 +312,9 @@ class _ProfilePanelState extends State<ProfilePanel> {
                             backgroundColor: const Color(0xFF103E2F),
                             iconColor: _mintSoft,
                             borderWidth: 2,
+                            frameOverlayAsset: _appearancePreferences.frameId == 'emerald_vine'
+                                ? 'assets/profile_frames/emerald_vine.png'
+                                : null,
                           ),
                           Positioned(
                             right: -1,

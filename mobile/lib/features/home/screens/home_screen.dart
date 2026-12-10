@@ -2043,10 +2043,17 @@ class _HomeScreenState extends State<HomeScreen>
               );
         break;
       case 1:
+        final wheelUserId = ApiClient.instance.currentUser?.id;
         page = WheelScreen(
           resourceBalance: _resourceBalance,
           onInventoryPressed: () => unawaited(_openInventory()),
           onProfilePressed: () => unawaited(_showProfilePanel()),
+          onResourceBalanceChanged: (balance) {
+            if (mounted && wheelUserId != null &&
+                ApiClient.instance.currentUser?.id == wheelUserId) {
+              setState(() => _resourceBalance = balance);
+            }
+          },
         );
         break;
       case 3:

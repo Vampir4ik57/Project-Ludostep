@@ -2,6 +2,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../core/database/local_settings_cache.dart';
+import '../../../core/network/api_client.dart';
+import '../../inventory/services/bonus_inventory_service.dart';
+import '../../resources/models/resource_snapshot.dart';
+import '../../resources/repositories/resource_cache.dart';
 import 'expedition_background_painter.dart';
 
 /// Экран колеса приключений.
@@ -14,11 +19,13 @@ class WheelScreen extends StatefulWidget {
     required this.resourceBalance,
     required this.onInventoryPressed,
     required this.onProfilePressed,
+    this.onResourceBalanceChanged,
   });
 
   final int? resourceBalance;
   final VoidCallback onInventoryPressed;
   final VoidCallback onProfilePressed;
+  final ValueChanged<int?>? onResourceBalanceChanged;
 
   @override
   State<WheelScreen> createState() => _WheelScreenState();
@@ -43,7 +50,7 @@ class _WheelScreenState extends State<WheelScreen>
       title: 'Модификатор ×1.5',
       chance: 16,
     ),
-    _WheelPrizeCategory(code: 'find', title: 'Находка', chance: 5),
+    _WheelPrizeCategory(code: 'route', title: 'Маршрут', chance: 5),
     _WheelPrizeCategory(
       code: 'multiplier_20',
       title: 'Модификатор ×2',
@@ -73,38 +80,58 @@ class _WheelScreenState extends State<WheelScreen>
   ];
 
   static const List<_WheelRarity> _rarities = [
-    _WheelRarity(name: 'Обычная', chance: 40, color: Color(0xFFAEBBB5)),
-    _WheelRarity(name: 'Редкая', chance: 30, color: Color(0xFF53C9DC)),
-    _WheelRarity(name: 'Эпическая', chance: 20, color: Color(0xFFB67BEA)),
-    _WheelRarity(name: 'Легендарная', chance: 10, color: Color(0xFFF0C35B)),
+    _WheelRarity(code: 'COMMON', name: 'Обычная', chance: 40, color: Color(0xFFAEBBB5)),
+    _WheelRarity(code: 'RARE', name: 'Редкая', chance: 30, color: Color(0xFF53C9DC)),
+    _WheelRarity(code: 'EPIC', name: 'Эпическая', chance: 20, color: Color(0xFFB67BEA)),
+    _WheelRarity(code: 'LEGENDARY', name: 'Легендарная', chance: 10, color: Color(0xFFF0C35B)),
   ];
 
   static const List<_WheelChanceRow> _chanceRows = [
-    _WheelChanceRow('Очки обмена', 25, Color(0xFFF0C35B)),
-    _WheelChanceRow('Модификатор ×1.5', 16, Color(0xFF59D9AD)),
-    _WheelChanceRow('Модификатор ×2', 10, Color(0xFF79E0C1)),
-    _WheelChanceRow('Заморозка серии', 14, Color(0xFF62C6DC)),
-    _WheelChanceRow('Рамка профиля', 15, Color(0xFF35CDA0)),
-    _WheelChanceRow('Фон профиля', 10, Color(0xFF83DCC0)),
-    _WheelChanceRow('Титул', 5, Color(0xFFE9BC58)),
-    _WheelChanceRow('Находка', 5, Color(0xFF8DD6C3)),
+    _WheelChanceRow('resource', 'Очки обмена', 25, Color(0xFFF0C35B)),
+    _WheelChanceRow('multiplier_15', 'Модификатор ×1.5', 16, Color(0xFF59D9AD)),
+    _WheelChanceRow('multiplier_20', 'Модификатор ×2', 10, Color(0xFF79E0C1)),
+    _WheelChanceRow('streak_freeze', 'Заморозка серии', 14, Color(0xFF62C6DC)),
+    _WheelChanceRow('profile_frame', 'Рамка профиля', 15, Color(0xFF35CDA0)),
+    _WheelChanceRow('profile_background', 'Фон профиля', 10, Color(0xFF83DCC0)),
+    _WheelChanceRow('title', 'Титул', 5, Color(0xFFE9BC58)),
+    _WheelChanceRow('route', 'Маршрут', 5, Color(0xFF8DD6C3)),
   ];
 
   late final AnimationController _spinController;
   late Animation<double> _spinAnimation;
-  final math.Random _random = math.Random.secure();
 
   double _rotation = 0;
   bool _isSpinning = false;
+  bool _isLoading = true;
+  int _spinCost = 100;
+  int? _serverBalance;
+  int? _userId;
+  String? _loadError;
+  Map<String, int> _categoryChances = const {};
+  Map<String, int> _rarityChances = const {};
+
+  static const String _pendingSpinKey = 'wheel.pending_operation_id';
 
   @override
   void initState() {
     super.initState();
+    _serverBalance = widget.resourceBalance;
+    _userId = ApiClient.instance.currentUser?.id;
     _spinController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 5200),
     );
     _spinAnimation = AlwaysStoppedAnimation<double>(_rotation);
+    _loadWheelInfo();
+  }
+
+  @override
+  void didUpdateWidget(covariant WheelScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.resourceBalance != oldWidget.resourceBalance &&
+        !_isSpinning && widget.resourceBalance != null) {
+      _serverBalance = widget.resourceBalance;
+    }
   }
 
   @override
@@ -126,30 +153,161 @@ class _WheelScreenState extends State<WheelScreen>
     return result.toString();
   }
 
-  T _chooseWeighted<T>(List<T> values, int Function(T) weightOf) {
-    final totalWeight = values.fold<int>(0, (sum, value) => sum + weightOf(value));
-    var roll = _random.nextInt(totalWeight);
-    for (final value in values) {
-      roll -= weightOf(value);
-      if (roll < 0) return value;
+  Future<void> _loadWheelInfo() async {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _loadError = 'Войдите в аккаунт, чтобы пользоваться колесом.';
+        });
+      }
+      return;
     }
-    return values.last;
+
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
+
+    try {
+      final info = await ApiClient.instance.getWheelInfo(userId);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+
+      final categories = info['categories'];
+      final rarities = info['rarities'];
+      if (categories is! List || rarities is! List) {
+        throw const FormatException('Некорректная конфигурация колеса.');
+      }
+
+      final categoryChances = <String, int>{};
+      for (final raw in categories) {
+        if (raw is Map<String, dynamic> &&
+            raw['code'] is String && raw['chance'] is int) {
+          categoryChances[raw['code'] as String] = raw['chance'] as int;
+        }
+      }
+      final rarityChances = <String, int>{};
+      for (final raw in rarities) {
+        if (raw is Map<String, dynamic> &&
+            raw['code'] is String && raw['chance'] is int) {
+          rarityChances[raw['code'] as String] = raw['chance'] as int;
+        }
+      }
+
+      final cost = info['spinCost'];
+      final balance = info['resourceBalance'];
+      if (cost is! int || cost <= 0 || balance is! int || balance < 0 ||
+          categoryChances.values.fold<int>(0, (a, b) => a + b) != 100 ||
+          rarityChances.values.fold<int>(0, (a, b) => a + b) != 100) {
+        throw const FormatException('Сервер вернул неполные настройки колеса.');
+      }
+
+      setState(() {
+        _userId = userId;
+        _spinCost = cost;
+        _serverBalance = widget.resourceBalance ?? balance;
+        _categoryChances = categoryChances;
+        _rarityChances = rarityChances;
+        _isLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _loadError = error is ApiException
+            ? error.message
+            : 'Не удалось загрузить параметры колеса.';
+      });
+    }
+  }
+
+  Future<String> _pendingOperationId(int userId) async {
+    final cached = await LocalSettingsCache.instance.read(userId, _pendingSpinKey);
+    if (cached != null &&
+        RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89a-fA-F][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
+            .hasMatch(cached.trim())) {
+      return cached.trim();
+    }
+
+    final operationId = newBonusOperationId();
+    await LocalSettingsCache.instance.write(userId, _pendingSpinKey, operationId);
+    return operationId;
+  }
+
+  Future<void> _clearPendingOperation(int userId) async {
+    await LocalSettingsCache.instance.write(userId, _pendingSpinKey, '');
   }
 
   Future<void> _spin() async {
-    if (_isSpinning) return;
+    if (_isSpinning || _isLoading) return;
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) {
+      _showMessage('Войдите в аккаунт, чтобы крутить колесо.');
+      return;
+    }
 
-    final selectedCategory = _chooseWeighted(
-      _sectors,
-      (category) => category.chance,
-    );
-    final selectedRarity = _chooseWeighted(
-      _rarities,
-      (rarity) => rarity.chance,
-    );
+    setState(() => _isSpinning = true);
 
+    try {
+      final operationId = await _pendingOperationId(userId);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+
+      // The server decides both category and rarity. The client only animates
+      // the already persisted result; it never rolls a prize locally.
+      final result = await ApiClient.instance.spinWheel(
+        userId: userId,
+        operationId: operationId,
+      );
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+
+      final categoryCode = result['categoryCode'];
+      final rarityCode = result['rarityCode'];
+      if (categoryCode is! String || rarityCode is! String) {
+        throw const FormatException('Сервер вернул некорректный результат вращения.');
+      }
+
+      final selectedIndex = _sectors.indexWhere((sector) => sector.code == categoryCode);
+      if (selectedIndex < 0) {
+        throw const FormatException('В результате сервера отсутствует сектор колеса.');
+      }
+
+      await _animateToSector(selectedIndex);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+
+      final balance = result['resourceBalance'];
+      if (balance is int) {
+        setState(() => _serverBalance = balance);
+      }
+
+      await _refreshAfterSpin(userId, result);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+
+      await _clearPendingOperation(userId);
+      if (!mounted) return;
+      setState(() => _isSpinning = false);
+      await _showSpinResult(result);
+    } on TickerCanceled {
+      // Keep the operation ID. A later retry will retrieve the same server spin.
+      if (mounted) setState(() => _isSpinning = false);
+    } on ApiException catch (error) {
+      if ([400, 403, 404, 409, 422].contains(error.statusCode)) {
+        await _clearPendingOperation(userId);
+      }
+      if (!mounted) return;
+      setState(() => _isSpinning = false);
+      _showMessage(error.message);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isSpinning = false);
+      _showMessage(error is FormatException
+          ? error.message
+          : 'Не удалось выполнить вращение. Повтори попытку.');
+    }
+  }
+
+  Future<void> _animateToSector(int selectedIndex) async {
     const sectorAngle = 2 * math.pi / 8;
-    final selectedIndex = _sectors.indexOf(selectedCategory);
     final targetModulo = ((8 - selectedIndex) % 8) * sectorAngle;
     final currentModulo = _rotation % (2 * math.pi);
     final correction = (targetModulo - currentModulo + 2 * math.pi) %
@@ -159,35 +317,91 @@ class _WheelScreenState extends State<WheelScreen>
     _spinAnimation = Tween<double>(
       begin: _rotation,
       end: targetRotation,
-    ).animate(
-      CurvedAnimation(
-        parent: _spinController,
-        curve: Curves.easeOutCubic,
-      ),
-    );
+    ).animate(CurvedAnimation(
+      parent: _spinController,
+      curve: Curves.easeOutCubic,
+    ));
 
-    setState(() => _isSpinning = true);
-
-    try {
-      await _spinController.forward(from: 0).orCancel;
-    } on TickerCanceled {
-      return;
-    }
-
+    await _spinController.forward(from: 0).orCancel;
     if (!mounted) return;
-
-    setState(() {
-      _rotation = targetRotation;
-      _isSpinning = false;
-    });
-
-    await _showDemoResult(selectedCategory, selectedRarity);
+    setState(() => _rotation = targetRotation);
   }
 
-  Future<void> _showDemoResult(
-    _WheelPrizeCategory category,
-    _WheelRarity rarity,
-  ) {
+  Future<void> _refreshAfterSpin(
+    int userId,
+    Map<String, dynamic> result,
+  ) async {
+    try {
+      final rewardType = result['rewardType'];
+      if (rewardType == 'bonus') {
+        await BonusInventoryService.instance.refresh(userId);
+      } else {
+        final generation = await ResourceCache.instance.markDirty(userId);
+        final snapshot = ResourceSnapshot.fromJson(
+          await ApiClient.instance.getResourceSnapshot(userId),
+        );
+        await ResourceCache.instance.save(userId, snapshot, generation);
+      }
+      final displayed = await ResourceCache.instance.displayBalance(userId);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      setState(() => _serverBalance = displayed ?? _serverBalance);
+      widget.onResourceBalanceChanged?.call(displayed);
+    } catch (error) {
+      // The spin is already committed server-side. Do not report it as failed;
+      // the next resource/inventory refresh will reconcile the local cache.
+      debugPrint('Wheel post-spin refresh error: ${error.runtimeType}');
+      final balance = result['resourceBalance'];
+      if (balance is int && mounted) {
+        setState(() => _serverBalance = balance);
+        widget.onResourceBalanceChanged?.call(balance);
+      }
+    }
+  }
+
+  Future<void> _showSpinResult(Map<String, dynamic> result) {
+    final categoryCode = result['categoryCode'] as String? ?? '';
+    _WheelPrizeCategory? category;
+    for (final item in _sectors) {
+      if (item.code == categoryCode) {
+        category = item;
+        break;
+      }
+    }
+    final categoryName = result['categoryName'] as String? ?? category?.title ?? 'Награда';
+    final rarityName = result['rarityName'] as String? ?? 'Обычная';
+    final rewardName = result['rewardName'] as String? ?? categoryName;
+    final rewardType = result['rewardType'] as String? ?? '';
+    final amount = result['rewardAmount'];
+    final duplicate = result['duplicateConverted'] == true;
+    final routePlaceholder = result['routePlaceholder'] == true;
+    _WheelRarity? rarity;
+    for (final item in _rarities) {
+      if (item.name == rarityName) {
+        rarity = item;
+        break;
+      }
+    }
+    final rarityColor = rarity?.color ?? const Color(0xFFAEBBB5);
+
+    String detail;
+    if (routePlaceholder) {
+      detail = 'Этот сектор уже отмечен на карте, но система маршрутов пока готовится. Очки за вращение списаны, маршрут будет добавлен позже.';
+    } else if (duplicate) {
+      detail = 'Предмет уже есть в коллекции. Вместо повтора начислено ${amount ?? result['duplicateCompensation'] ?? 0} ОО.';
+    } else if (rewardType == 'resource') {
+      detail = 'Начислено ${amount ?? 0} ОО на ваш баланс.';
+    } else if (rewardType == 'bonus') {
+      final duration = result['durationDays'];
+      detail = duration is int && duration > 0
+          ? 'В инвентарь добавлен 1 предмет. Длительность действия: $duration дн.'
+          : 'В инвентарь добавлен 1 предмет.';
+    } else if (rewardType == 'cosmetic') {
+      detail = 'Новый предмет добавлен в коллекцию. Его можно выбрать в профиле.';
+    } else {
+      detail = rewardName;
+    }
+
+    final replayed = result['replayed'] == true;
     return showDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.68),
@@ -195,23 +409,23 @@ class _WheelScreenState extends State<WheelScreen>
         backgroundColor: _surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(22),
-          side: BorderSide(color: _border.withValues(alpha: 0.9)),
+          side: BorderSide(color: rarityColor.withValues(alpha: 0.75)),
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(22, 24, 22, 18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
-                Icons.auto_awesome_rounded,
-                color: Color(0xFFF0C35B),
-                size: 34,
+              Icon(
+                routePlaceholder ? Icons.location_on_rounded : Icons.auto_awesome_rounded,
+                color: routePlaceholder ? const Color(0xFFFF766A) : const Color(0xFFF0C35B),
+                size: 36,
               ),
               const SizedBox(height: 12),
-              const Text(
-                'ТЕСТОВОЕ ВРАЩЕНИЕ',
+              Text(
+                replayed ? 'РЕЗУЛЬТАТ ВРАЩЕНИЯ' : 'ПОЗДРАВЛЯЕМ!',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   color: _muted,
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
@@ -220,7 +434,7 @@ class _WheelScreenState extends State<WheelScreen>
               ),
               const SizedBox(height: 10),
               Text(
-                category.title,
+                rewardName,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: _text,
@@ -228,33 +442,36 @@ class _WheelScreenState extends State<WheelScreen>
                   fontWeight: FontWeight.w800,
                 ),
               ),
+              const SizedBox(height: 8),
+              Text(
+                categoryName,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: _secondary, fontSize: 12),
+              ),
               const SizedBox(height: 12),
               DecoratedBox(
                 decoration: BoxDecoration(
-                  color: rarity.color.withValues(alpha: 0.12),
+                  color: rarityColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: rarity.color.withValues(alpha: 0.6)),
+                  border: Border.all(color: rarityColor.withValues(alpha: 0.6)),
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 7,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                   child: Text(
-                    rarity.name,
+                    rarityName,
                     style: TextStyle(
-                      color: rarity.color,
+                      color: rarityColor,
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
               ),
-              const SizedBox(height: 18),
-              const Text(
-                'Это проверка анимации. Очки обмена не списаны, награда не начислена.',
+              const SizedBox(height: 16),
+              Text(
+                detail,
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   color: _secondary,
                   fontSize: 12,
                   height: 1.45,
@@ -284,6 +501,18 @@ class _WheelScreenState extends State<WheelScreen>
         ),
       ),
     );
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        backgroundColor: _surfaceLight,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+      ));
   }
 
   Widget _buildHeaderButton({
@@ -409,7 +638,7 @@ class _WheelScreenState extends State<WheelScreen>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  _formatNumber(widget.resourceBalance),
+                  _formatNumber(_serverBalance ?? widget.resourceBalance),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -433,7 +662,13 @@ class _WheelScreenState extends State<WheelScreen>
       width: double.infinity,
       height: 58,
       child: FilledButton(
-        onPressed: _isSpinning ? null : _spin,
+        onPressed: _isSpinning
+            ? null
+            : _isLoading
+                ? null
+                : _loadError != null
+                    ? _loadWheelInfo
+                    : _spin,
         style: FilledButton.styleFrom(
           backgroundColor: _mint,
           disabledBackgroundColor: _mint.withValues(alpha: 0.62),
@@ -444,7 +679,13 @@ class _WheelScreenState extends State<WheelScreen>
           elevation: 0,
         ),
         child: Text(
-          _isSpinning ? 'Крутится...' : 'Крутить',
+          _isSpinning
+              ? 'Крутится...'
+              : _isLoading
+                  ? 'Загрузка...'
+                  : _loadError != null
+                      ? 'Повторить загрузку'
+                      : 'Крутить',
           style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
@@ -538,7 +779,7 @@ class _WheelScreenState extends State<WheelScreen>
             ),
           ),
           Text(
-            '${row.chance}%',
+            '${_categoryChances[row.code] ?? row.chance}%',
             style: const TextStyle(
               color: Color(0xFFF0D18B),
               fontSize: 11,
@@ -614,7 +855,7 @@ class _WheelScreenState extends State<WheelScreen>
             ),
           ),
           Text(
-            '${rarity.chance}%',
+            '${_rarityChances[rarity.code] ?? rarity.chance}%',
             style: const TextStyle(
               color: Color(0xFFF0D18B),
               fontSize: 11,
@@ -691,10 +932,18 @@ class _WheelScreenState extends State<WheelScreen>
                       _buildResourceBalance(),
                       const SizedBox(height: 14),
                       _buildSpinButton(),
+                      if (_loadError != null) ...[
+                        const SizedBox(height: 7),
+                        Text(
+                          _loadError!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Color(0xFFFFA59C), fontSize: 10),
+                        ),
+                      ],
                       const SizedBox(height: 7),
-                      const Text(
-                        'Одно вращение — 100 ОО',
-                        style: TextStyle(
+                      Text(
+                        'Одно вращение — $_spinCost ОО',
+                        style: const TextStyle(
                           color: _secondary,
                           fontSize: 11,
                           fontWeight: FontWeight.w500,
@@ -741,8 +990,9 @@ class _WheelPrizeCategory {
 }
 
 class _WheelChanceRow {
-  const _WheelChanceRow(this.title, this.chance, this.color);
+  const _WheelChanceRow(this.code, this.title, this.chance, this.color);
 
+  final String code;
   final String title;
   final int chance;
   final Color color;
@@ -750,11 +1000,13 @@ class _WheelChanceRow {
 
 class _WheelRarity {
   const _WheelRarity({
+    required this.code,
     required this.name,
     required this.chance,
     required this.color,
   });
 
+  final String code;
   final String name;
   final int chance;
   final Color color;

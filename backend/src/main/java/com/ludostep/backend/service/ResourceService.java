@@ -106,6 +106,37 @@ public class ResourceService {
     }
 
     /**
+     * Credits a wheel prize using its own idempotency key. The caller invokes this
+     * inside the same transaction that records the spin result.
+     */
+    @Transactional
+    public Balance grantWheelReward(long userId, long amount, UUID operationId) {
+        if (userId <= 0 || amount <= 0 || operationId == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid wheel reward");
+        }
+        lockBalance(userId);
+        var previous = jdbc.query(
+                "SELECT amount, transaction_type FROM resource_transactions WHERE user_id=? AND operation_id=?",
+                (rs, row) -> new Debit(rs.getLong(1), rs.getString(2)), userId, operationId);
+        if (!previous.isEmpty()) {
+            Debit existing = previous.getFirst();
+            if (existing.amount() != amount || !"earn".equals(existing.type())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Operation ID already used");
+            }
+            return balance(userId);
+        }
+        jdbc.update("""
+                UPDATE resources SET amount=amount+?, earn_total=earn_total+?,
+                    resource_version=resource_version+1 WHERE user_id=?
+                """, amount, amount, userId);
+        jdbc.update("""
+                INSERT INTO resource_transactions(user_id, amount, transaction_type, operation_id)
+                VALUES (?, ?, 'earn', ?)
+                """, userId, amount, operationId);
+        return balance(userId);
+    }
+
+    /**
      * Grants resources as a task reward. The caller must record the claim in the
      * same transaction so the balance and the claim cannot diverge.
      */

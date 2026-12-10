@@ -19,12 +19,14 @@ class _AppearanceItem {
     required this.name,
     required this.description,
     required this.unlocked,
+    this.serverItemId,
   });
 
   final String id;
   final String name;
   final String description;
   final bool unlocked;
+  final int? serverItemId;
 }
 
 class AppearancePanel extends StatefulWidget {
@@ -51,46 +53,57 @@ class _AppearancePanelState extends State<AppearancePanel> {
   AppearancePreferences _preferences = const AppearancePreferences();
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _serverCosmeticsLoaded = false;
+  int? _serverFrameItemId;
+  int? _serverBackgroundItemId;
+  int? _serverTitleItemId;
+  final Map<String, int> _ownedServerItems = {};
 
   List<_AppearanceItem> get _items {
     switch (widget.category) {
       case AppearanceCategory.avatarFrames:
-        return const [
-          _AppearanceItem(
+        return [
+          const _AppearanceItem(
             id: 'forest_energy',
             name: 'Лесная энергия',
             description: 'Мятная рамка с мягким свечением',
             unlocked: true,
           ),
-          _AppearanceItem(
+          const _AppearanceItem(
             id: 'bronze',
             name: 'Бронза',
             description: 'Тёплый бронзовый оттенок',
             unlocked: true,
           ),
-          _AppearanceItem(id: 'silver', name: '', description: '', unlocked: false),
-          _AppearanceItem(id: 'gold', name: '', description: '', unlocked: false),
-          _AppearanceItem(id: 'emerald', name: '', description: '', unlocked: false),
-          _AppearanceItem(id: 'royal', name: '', description: '', unlocked: false),
-          _AppearanceItem(id: 'ancient', name: '', description: '', unlocked: false),
-          _AppearanceItem(id: 'legend', name: '', description: '', unlocked: false),
-          _AppearanceItem(id: 'mystic', name: '', description: '', unlocked: false),
+          const _AppearanceItem(id: 'silver', name: '', description: '', unlocked: false),
+          const _AppearanceItem(id: 'gold', name: '', description: '', unlocked: false),
+          const _AppearanceItem(id: 'royal', name: '', description: '', unlocked: false),
+          const _AppearanceItem(id: 'ancient', name: '', description: '', unlocked: false),
+          const _AppearanceItem(id: 'legend', name: '', description: '', unlocked: false),
+          const _AppearanceItem(id: 'mystic', name: '', description: '', unlocked: false),
+          _AppearanceItem(
+            id: 'emerald_vine',
+            name: 'Изумрудная лоза',
+            description: 'Золотая рамка с изумрудными листьями',
+            unlocked: _ownedServerItems.containsKey('WHEEL_FRAME_EMERALD_VINE'),
+            serverItemId: _ownedServerItems['WHEEL_FRAME_EMERALD_VINE'],
+          ),
         ];
       case AppearanceCategory.titles:
-        return const [
-          _AppearanceItem(
+        return [
+          const _AppearanceItem(
             id: 'tracker',
             name: 'Следопыт неизведанного',
             description: 'Начальный титул',
             unlocked: true,
           ),
-          _AppearanceItem(
+          const _AppearanceItem(
             id: 'novice_conqueror',
             name: 'Покоритель новичков',
             description: 'Открывается за первые достижения',
             unlocked: true,
           ),
-          _AppearanceItem(
+          const _AppearanceItem(
             id: 'distant_wanderer',
             name: 'Странник дальних земель',
             description: 'Открывается за исследование маршрутов',
@@ -99,34 +112,36 @@ class _AppearancePanelState extends State<AppearancePanel> {
           _AppearanceItem(
             id: 'lucky',
             name: 'Везунчик',
-            description: 'Пока недоступен',
-            unlocked: false,
-          ),
-          _AppearanceItem(
-            id: 'happy',
-            name: 'Счастливчик',
-            description: 'Пока недоступен',
-            unlocked: false,
+            description: 'Титул за удачу в колесе приключений',
+            unlocked: _ownedServerItems.containsKey('TITLE_LUCKY'),
+            serverItemId: _ownedServerItems['TITLE_LUCKY'],
           ),
         ];
       case AppearanceCategory.backgrounds:
-        return const [
-          _AppearanceItem(
+        return [
+          const _AppearanceItem(
             id: 'forest_valley',
             name: 'Лесная долина',
             description: 'Стандартное оформление',
             unlocked: true,
           ),
-          _AppearanceItem(
+          const _AppearanceItem(
             id: 'moonlit_night',
             name: 'Лунная ночь',
             description: 'Холодные оттенки ночного леса',
             unlocked: true,
           ),
-          _AppearanceItem(id: 'green_forest', name: 'Зелёный лес', description: '', unlocked: false),
-          _AppearanceItem(id: 'mysterious_dream', name: 'Сумрачный край', description: '', unlocked: false),
-          _AppearanceItem(id: 'mountain_dawn', name: 'Горный рассвет', description: '', unlocked: false),
-          _AppearanceItem(id: 'autumn_evening', name: 'Осенний вечер', description: '', unlocked: false),
+          const _AppearanceItem(id: 'green_forest', name: 'Зелёный лес', description: '', unlocked: false),
+          const _AppearanceItem(id: 'mysterious_dream', name: 'Сумрачный край', description: '', unlocked: false),
+          const _AppearanceItem(id: 'mountain_dawn', name: 'Горный рассвет', description: '', unlocked: false),
+          const _AppearanceItem(id: 'autumn_evening', name: 'Осенний вечер', description: '', unlocked: false),
+          _AppearanceItem(
+            id: 'misty_ruins',
+            name: 'Затерянные руины',
+            description: 'Туманная долина с древними руинами',
+            unlocked: _ownedServerItems.containsKey('WHEEL_BACKGROUND_MISTY_RUINS'),
+            serverItemId: _ownedServerItems['WHEEL_BACKGROUND_MISTY_RUINS'],
+          ),
         ];
     }
   }
@@ -179,11 +194,64 @@ class _AppearancePanelState extends State<AppearancePanel> {
     }
 
     try {
-      final preferences = await AppearancePreferencesStore.instance.load(userId);
+      var preferences = await AppearancePreferencesStore.instance.load(userId);
+      bool serverLoaded = false;
+      int? frameId;
+      int? backgroundId;
+      int? titleId;
+      final owned = <String, int>{};
+
+      try {
+        final response = await ApiClient.instance.getProfileCosmetics(userId);
+        serverLoaded = true;
+        frameId = response['selectedFrameItemId'] as int?;
+        backgroundId = response['selectedBackgroundItemId'] as int?;
+        titleId = response['selectedTitleItemId'] as int?;
+        final rows = response['ownedItems'];
+        if (rows is List) {
+          for (final raw in rows) {
+            if (raw is Map<String, dynamic> &&
+                raw['code'] is String && raw['itemId'] is int) {
+              owned[raw['code'] as String] = raw['itemId'] as int;
+            }
+          }
+        }
+
+        final frameCode = response['selectedFrameCode'];
+        final backgroundCode = response['selectedBackgroundCode'];
+        final titleCode = response['selectedTitleCode'];
+        if (frameCode == 'WHEEL_FRAME_EMERALD_VINE') {
+          preferences = preferences.copyWith(frameId: 'emerald_vine');
+        } else if (preferences.frameId == 'emerald_vine') {
+          preferences = preferences.copyWith(frameId: 'forest_energy');
+        }
+        if (backgroundCode == 'WHEEL_BACKGROUND_MISTY_RUINS') {
+          preferences = preferences.copyWith(backgroundId: 'misty_ruins');
+        } else if (preferences.backgroundId == 'misty_ruins') {
+          preferences = preferences.copyWith(backgroundId: 'forest_valley');
+        }
+        if (titleCode == 'TITLE_LUCKY') {
+          preferences = preferences.copyWith(titleId: 'lucky');
+        } else if (preferences.titleId == 'lucky') {
+          preferences = preferences.copyWith(titleId: 'tracker');
+        }
+        await AppearancePreferencesStore.instance.save(userId, preferences);
+      } catch (error) {
+        // Existing local appearance remains usable when the backend is offline.
+        debugPrint('Server cosmetic inventory unavailable: ${error.runtimeType}');
+      }
+
       if (!mounted) return;
       setState(() {
         _userId = userId;
         _preferences = preferences;
+        _serverCosmeticsLoaded = serverLoaded;
+        _serverFrameItemId = frameId;
+        _serverBackgroundItemId = backgroundId;
+        _serverTitleItemId = titleId;
+        _ownedServerItems
+          ..clear()
+          ..addAll(owned);
         _isLoading = false;
       });
     } catch (error, stackTrace) {
@@ -199,14 +267,12 @@ class _AppearancePanelState extends State<AppearancePanel> {
     if (!item.unlocked) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: const Text('Это оформление пока заблокировано.'),
-            backgroundColor: _surfaceLight,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
-          ),
-        );
+        ..showSnackBar(SnackBar(
+          content: const Text('Это оформление пока заблокировано.'),
+          backgroundColor: _surfaceLight,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+        ));
       return;
     }
 
@@ -214,12 +280,10 @@ class _AppearancePanelState extends State<AppearancePanel> {
 
     final userId = _userId;
     if (userId == null) {
-      Navigator.of(context).pop(
-        const AppearancePanelResult(
-          message: 'Не удалось определить аккаунт. Войдите в приложение заново.',
-          isError: true,
-        ),
-      );
+      Navigator.of(context).pop(const AppearancePanelResult(
+        message: 'Не удалось определить аккаунт. Войдите в приложение заново.',
+        isError: true,
+      ));
       return;
     }
 
@@ -232,6 +296,32 @@ class _AppearancePanelState extends State<AppearancePanel> {
     setState(() => _isSaving = true);
 
     try {
+      if (item.serverItemId != null && !_serverCosmeticsLoaded) {
+        throw const ApiException('Не удалось проверить предмет на сервере. Подключитесь к интернету и повторите попытку.');
+      }
+
+      if (_serverCosmeticsLoaded) {
+        final frameId = widget.category == AppearanceCategory.avatarFrames
+            ? item.serverItemId
+            : _serverFrameItemId;
+        final backgroundId = widget.category == AppearanceCategory.backgrounds
+            ? item.serverItemId
+            : _serverBackgroundItemId;
+        final titleId = widget.category == AppearanceCategory.titles
+            ? item.serverItemId
+            : _serverTitleItemId;
+
+        final response = await ApiClient.instance.updateProfileCosmetics(
+          userId: userId,
+          frameItemId: frameId,
+          backgroundItemId: backgroundId,
+          titleItemId: titleId,
+        );
+        _serverFrameItemId = response['selectedFrameItemId'] as int?;
+        _serverBackgroundItemId = response['selectedBackgroundItemId'] as int?;
+        _serverTitleItemId = response['selectedTitleItemId'] as int?;
+      }
+
       await AppearancePreferencesStore.instance.save(userId, updated);
       if (!mounted) return;
       final label = switch (widget.category) {
@@ -244,12 +334,12 @@ class _AppearancePanelState extends State<AppearancePanel> {
       debugPrint('Appearance preference save error: $error');
       debugPrintStack(stackTrace: stackTrace);
       if (!mounted) return;
-      Navigator.of(context).pop(
-        AppearancePanelResult(
-          message: 'Не удалось сохранить оформление. Попробуйте ещё раз.',
-          isError: true,
-        ),
-      );
+      Navigator.of(context).pop(AppearancePanelResult(
+        message: error is ApiException
+            ? error.message
+            : 'Не удалось сохранить оформление. Попробуйте ещё раз.',
+        isError: true,
+      ));
     }
   }
 
@@ -476,8 +566,33 @@ class _AppearancePanelState extends State<AppearancePanel> {
   }
 
   Widget _buildFramePreview(_AppearanceItem item) {
-    if (!item.unlocked) {
-      return const SizedBox(width: 52, height: 52);
+    if (!item.unlocked) return const SizedBox(width: 52, height: 52);
+    if (item.id == 'emerald_vine') {
+      return SizedBox(
+        width: 66,
+        height: 66,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Container(
+              width: 37,
+              height: 37,
+              decoration: const BoxDecoration(
+                color: Color(0xFF174A36),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.person_outline_rounded, color: _mintSoft, size: 25),
+            ),
+            Positioned.fill(
+              child: Image.asset(
+                'assets/profile_frames/emerald_vine.png',
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.high,
+              ),
+            ),
+          ],
+        ),
+      );
     }
     final color = item.id == 'bronze' ? const Color(0xFFD9A96E) : _mint;
     return Container(
@@ -500,7 +615,13 @@ class _AppearancePanelState extends State<AppearancePanel> {
       child: SizedBox(
         width: double.infinity,
         height: double.infinity,
-        child: CustomPaint(painter: ProfileBackgroundPainter(styleId: item.id)),
+        child: item.id == 'misty_ruins'
+            ? Image.asset(
+                'assets/profile_backgrounds/misty_ruins.png',
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.high,
+              )
+            : CustomPaint(painter: ProfileBackgroundPainter(styleId: item.id)),
       ),
     );
   }

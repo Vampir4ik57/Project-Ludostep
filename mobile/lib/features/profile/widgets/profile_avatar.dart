@@ -17,6 +17,7 @@ class ProfileAvatar extends StatelessWidget {
     this.iconColor = const Color(0xFF8AE8C2),
     this.iconSize,
     this.borderWidth = 2,
+    this.frameOverlayAsset,
   });
 
   final int? userId;
@@ -27,6 +28,7 @@ class ProfileAvatar extends StatelessWidget {
   final Color iconColor;
   final double? iconSize;
   final double borderWidth;
+  final String? frameOverlayAsset;
 
   @override
   Widget build(BuildContext context) {
@@ -83,7 +85,23 @@ class ProfileAvatar extends StatelessWidget {
         color: backgroundColor,
         border: Border.all(color: borderColor, width: borderWidth),
       ),
-      child: ClipOval(child: Center(child: content)),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          ClipOval(child: Center(child: content)),
+          if (frameOverlayAsset != null)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Image.asset(
+                  frameOverlayAsset!,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.high,
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
