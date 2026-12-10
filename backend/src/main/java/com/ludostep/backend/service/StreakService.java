@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -39,6 +40,32 @@ public class StreakService {
 
     public LocalDate today() {
         return LocalDate.now(gameZone);
+    }
+
+    /**
+     * Returns the persisted streak counters for the profile without processing
+     * calendar days or changing pending restore/reset decisions.
+     */
+    @Transactional(readOnly = true)
+    public StreakSummary summary(long userId) {
+        if (userId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid user");
+        }
+
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT current_streak, longest_streak
+                FROM user_streaks
+                WHERE user_id = ?
+                """, userId);
+
+        if (rows.isEmpty()) {
+            return new StreakSummary(0, 0);
+        }
+
+        Map<String, Object> row = rows.get(0);
+        int currentStreak = ((Number) row.get("current_streak")).intValue();
+        int longestStreak = ((Number) row.get("longest_streak")).intValue();
+        return new StreakSummary(currentStreak, longestStreak);
     }
 
     /**
@@ -459,6 +486,10 @@ public class StreakService {
             int completedAfterFirstRelevantMiss,
             LocalDate firstMissedDate,
             LocalDate firstMissAfterFirstCompleted) {}
+
+    public record StreakSummary(
+            int currentStreak,
+            int longestStreak) {}
 
     public record StreakStatus(
             String status,

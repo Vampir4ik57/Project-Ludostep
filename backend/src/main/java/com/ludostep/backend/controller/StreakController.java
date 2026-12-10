@@ -17,6 +17,14 @@ public class StreakController {
         this.streaks = streaks;
     }
 
+    @GetMapping("/summary")
+    public StreakService.StreakSummary summary(
+            @PathVariable("userId") long userId,
+            Authentication auth) {
+        checkOwner(userId, auth);
+        return streaks.summary(userId);
+    }
+
     @PostMapping("/check")
     public StreakService.StreakStatus check(
             @PathVariable("userId") long userId,

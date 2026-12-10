@@ -1011,6 +1011,18 @@ class ApiClient {
     return response;
   }
 
+  /// Reads the profile streak counters without triggering streak processing.
+  Future<Map<String, dynamic>> getStreakSummary(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final result = await _request(
+      method: 'GET',
+      path: '/api/users/$userId/streak/summary',
+    );
+    _checkEpoch(epoch);
+    return result;
+  }
+
   /// Processes missed calendar days and returns the server-authoritative streak state.
   Future<Map<String, dynamic>> checkStreak({
     required int userId,

@@ -47,11 +47,43 @@ class ProfilePanel extends StatefulWidget {
 
 class _ProfilePanelState extends State<ProfilePanel> {
   AppearancePreferences _appearancePreferences = const AppearancePreferences();
+  int? _currentStreak;
+  int? _longestStreak;
+  bool _isLoadingStreakSummary = true;
 
   @override
   void initState() {
     super.initState();
     _loadAppearancePreferences();
+    _loadStreakSummary();
+  }
+
+  Future<void> _loadStreakSummary() async {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null) {
+      if (mounted) setState(() => _isLoadingStreakSummary = false);
+      return;
+    }
+
+    try {
+      final summary = await ApiClient.instance.getStreakSummary(userId);
+      final current = summary['currentStreak'];
+      final longest = summary['longestStreak'];
+      if (current is! num || longest is! num) {
+        throw const FormatException('Invalid streak summary response');
+      }
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      setState(() {
+        _currentStreak = current.toInt();
+        _longestStreak = longest.toInt();
+        _isLoadingStreakSummary = false;
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Profile streak summary load error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      setState(() => _isLoadingStreakSummary = false);
+    }
   }
 
   Future<void> _loadAppearancePreferences() async {
@@ -389,12 +421,22 @@ class _ProfilePanelState extends State<ProfilePanel> {
                         ),
                       ),
                       const SizedBox(width: 7),
-                      const Expanded(
-                        child: _ProfileStat(value: '—', label: 'Дней активности'),
+                      Expanded(
+                        child: _ProfileStat(
+                          value: _isLoadingStreakSummary
+                              ? '…'
+                              : _currentStreak?.toString() ?? '—',
+                          label: 'Текущая серия',
+                        ),
                       ),
                       const SizedBox(width: 7),
-                      const Expanded(
-                        child: _ProfileStat(value: '—', label: 'Макс. серия'),
+                      Expanded(
+                        child: _ProfileStat(
+                          value: _isLoadingStreakSummary
+                              ? '…'
+                              : _longestStreak?.toString() ?? '—',
+                          label: 'Макс. серия',
+                        ),
                       ),
                     ],
                   ),
