@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'expedition_background_painter.dart';
+
 /// Экран колеса приключений.
 ///
 /// Иллюстрация колеса собрана из исходного PNG-референса Figma: сам диск
@@ -661,64 +663,67 @@ class _WheelScreenState extends State<WheelScreen>
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFF071C16), Color(0xFF061A14)],
-        ),
-      ),
-      child: ScrollConfiguration(
-        behavior: ScrollConfiguration.of(context).copyWith(
-          overscroll: false,
-        ),
-        child: SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
-          padding: const EdgeInsets.only(bottom: 20),
-          child: Column(
-            children: [
-              _buildWheel(),
-              const SizedBox(height: 10),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: Column(
-                  children: [
-                    _buildResourceBalance(),
-                    const SizedBox(height: 14),
-                    _buildSpinButton(),
-                    const SizedBox(height: 7),
-                    const Text(
-                      'Одно вращение — 100 ОО',
-                      style: TextStyle(
-                        color: _secondary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    _buildSectionTitle(
-                      'Шансы выпадения',
-                      'Вероятности категорий и редкостей наград',
-                    ),
-                    const SizedBox(height: 16),
-                    _buildChanceTable(),
-                    const SizedBox(height: 17),
-                    _buildSectionTitle(
-                      'Редкость наград',
-                      'Общее соотношение редкостей',
-                    ),
-                    const SizedBox(height: 14),
-                    _buildRarityCard(),
-                    const SizedBox(height: 14),
-                    _buildDuplicateHint(),
-                  ],
-                ),
-              ),
-            ],
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const Positioned.fill(
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: ExpeditionBackgroundPainter(),
+            ),
           ),
         ),
-      ),
+        ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(
+            overscroll: false,
+          ),
+          child: SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            padding: const EdgeInsets.only(bottom: 20),
+            child: Column(
+              children: [
+                _buildWheel(),
+                const SizedBox(height: 10),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Column(
+                    children: [
+                      _buildResourceBalance(),
+                      const SizedBox(height: 14),
+                      _buildSpinButton(),
+                      const SizedBox(height: 7),
+                      const Text(
+                        'Одно вращение — 100 ОО',
+                        style: TextStyle(
+                          color: _secondary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      _buildSectionTitle(
+                        'Шансы выпадения',
+                        'Вероятности категорий и редкостей наград',
+                      ),
+                      const SizedBox(height: 16),
+                      _buildChanceTable(),
+                      const SizedBox(height: 17),
+                      _buildSectionTitle(
+                        'Редкость наград',
+                        'Общее соотношение редкостей',
+                      ),
+                      const SizedBox(height: 14),
+                      _buildRarityCard(),
+                      const SizedBox(height: 14),
+                      _buildDuplicateHint(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
