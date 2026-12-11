@@ -123,14 +123,22 @@ class BonusInventoryIntegrationTest {
 
     @Test void catalogAndZeroQuantities() {
         var catalog = bonuses.catalog();
-        assertEquals(7, catalog.size());
-        assertEquals(java.util.List.of("MULTIPLIER_15_1D", "MULTIPLIER_15_2D", "MULTIPLIER_15_3D",
-                "MULTIPLIER_20_1D", "MULTIPLIER_20_2D", "MULTIPLIER_20_3D", "STREAK_FREEZE"),
-                catalog.stream().map(BonusService.Bonus::code).toList());
-        assertEquals(java.util.List.of(1,2,3,1,2,3,1), catalog.stream().map(BonusService.Bonus::durationDays).toList());
-        assertEquals(java.util.List.of(150,150,150,200,200,200,100), catalog.stream().map(BonusService.Bonus::effectHundredths).toList());
-        assertEquals(java.util.List.of("Обычный", "Редкий", "Эпический", "Редкий", "Эпический", "Легендарный", "Редкий"),
-                catalog.stream().map(BonusService.Bonus::rarity).toList());
+        assertEquals(9, catalog.size());
+        record Expected(int days, int effect, String rarity) {}
+        var expected = java.util.Map.of(
+                "MULTIPLIER_15_1D", new Expected(1, 150, "Обычный"),
+                "MULTIPLIER_15_2D", new Expected(2, 150, "Редкий"),
+                "MULTIPLIER_15_3D", new Expected(3, 150, "Эпический"),
+                "MULTIPLIER_15_3D_LEGENDARY", new Expected(3, 150, "Легендарный"),
+                "MULTIPLIER_20_1D_COMMON", new Expected(1, 200, "Обычный"),
+                "MULTIPLIER_20_1D", new Expected(1, 200, "Редкий"),
+                "MULTIPLIER_20_2D", new Expected(2, 200, "Эпический"),
+                "MULTIPLIER_20_3D", new Expected(3, 200, "Легендарный"),
+                "STREAK_FREEZE", new Expected(1, 100, "Редкий"));
+        assertEquals(expected, catalog.stream().collect(java.util.stream.Collectors.toMap(
+                BonusService.Bonus::code,
+                bonus -> new Expected(bonus.durationDays(), bonus.effectHundredths(), bonus.rarity()))));
+        assertEquals(9, bonuses.inventory(userId).bonuses().size());
         assertTrue(bonuses.inventory(userId).bonuses().stream().allMatch(b -> b.quantity() == 0));
     }
 
@@ -256,10 +264,10 @@ class BonusInventoryIntegrationTest {
         String body = "{\"startDate\":\"" + today + "\",\"operationId\":\"" + UUID.randomUUID() + "\"}";
         mvc.perform(get("/api/bonuses")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/bonuses").with(user(Long.toString(userId))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(7));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(9));
         mvc.perform(get(base).with(user(Long.toString(other)))).andExpect(status().isForbidden());
         mvc.perform(get(base).with(user(Long.toString(userId))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.bonuses.length()").value(7));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.bonuses.length()").value(9));
         mvc.perform(post(base + "/" + bonus + "/activate").with(user(Long.toString(userId)))
                 .contentType("application/json").content(body)).andExpect(status().isForbidden());
         mvc.perform(post(base + "/" + bonus + "/activate").with(user(Long.toString(other))).with(csrf())

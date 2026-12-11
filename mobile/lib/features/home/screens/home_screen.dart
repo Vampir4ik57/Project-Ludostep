@@ -13,6 +13,7 @@ import '../../developer/developer_screen.dart';
 import '../../onboarding/screens/welcome_screen.dart';
 import '../../onboarding/widgets/welcome_gift_dialog.dart';
 import '../../profile/widgets/profile_panel.dart';
+import '../../profile/services/appearance_preferences.dart';
 import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
 import '../../profile/services/walk_reminder_notification_service.dart';
@@ -22,6 +23,7 @@ import '../../step_tracking/services/step_sync_service.dart';
 import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
+import '../../step_tracking/repositories/step_sync_repository.dart';
 import '../../step_tracking/repositories/step_attribution_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
@@ -365,7 +367,13 @@ class _HomeScreenState extends State<HomeScreen>
     await _refreshDisplayedResource(userId);
     if (ok && _streakHistoryReady && mounted && !_isLoggingOut &&
         api.currentUser?.id == userId) {
-      await _checkStreak(userId);
+      unawaited(_checkStreak(userId));
+    }
+    if (ok && mounted && !_isLoggingOut && api.currentUser?.id == userId) {
+      unawaited(AppearancePreferencesStore.instance.refresh(userId).then<void>((_) {},
+          onError: (Object error, StackTrace stack) {
+        debugPrint('Appearance sync failed: ${error.runtimeType}');
+      }));
     }
     return ok;
   }
@@ -471,6 +479,7 @@ class _HomeScreenState extends State<HomeScreen>
       );
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
 
+      if (_selectedIndex != 2 || ModalRoute.of(context)?.isCurrent != true) return;
       final status = StreakStatus.fromJson(json);
       if (status.requiresRestoreChoice || status.requiresResetNotice) {
         await _showStreakDialog(userId, status);
@@ -497,6 +506,8 @@ class _HomeScreenState extends State<HomeScreen>
       // painted. Wait so the dialog is presented over the normal Home screen.
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+
+      if (_selectedIndex != 2 || ModalRoute.of(context)?.isCurrent != true) return;
 
       // A user can return after another gap elapsed while an earlier decision
       // was pending. The server may therefore return another prompt after each
@@ -1273,7 +1284,8 @@ class _HomeScreenState extends State<HomeScreen>
     }
     if (index == 2)
     {
-      _loadSteps();
+      _stepSync.requestSoon();
+      unawaited(_finishStepRefresh());
       WidgetsBinding.instance.addPostFrameCallback((_) 
       {
         if (mounted && _scrollController.hasClients)
@@ -2151,6 +2163,7 @@ class _HomeScreenState extends State<HomeScreen>
       case 1:
         final wheelUserId = ApiClient.instance.currentUser?.id;
         page = WheelScreen(
+          prepareSpin: () async => wheelUserId != null && await _prepareWheelSpin(wheelUserId),
           resourceBalance: _resourceBalance,
           onInventoryPressed: () => unawaited(_openInventory()),
           onProfilePressed: () => unawaited(_showProfilePanel()),

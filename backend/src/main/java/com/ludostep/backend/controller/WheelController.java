@@ -39,6 +39,13 @@ public class WheelController {
         return wheel.spin(userId, request.operationId());
     }
 
+    @GetMapping("/spin/{operationId}")
+    public WheelService.SpinResult completedSpin(@PathVariable long userId,
+            @PathVariable UUID operationId, Authentication authentication) {
+        checkOwner(userId, authentication);
+        return wheel.completedSpin(userId, operationId);
+    }
+
     @GetMapping("/history")
     public List<WheelService.SpinResult> history(@PathVariable long userId,
             @RequestParam(defaultValue = "20") int limit, Authentication authentication) {

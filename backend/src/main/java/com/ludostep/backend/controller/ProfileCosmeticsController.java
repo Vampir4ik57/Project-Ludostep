@@ -38,6 +38,16 @@ public class ProfileCosmeticsController {
         return cosmetics.update(userId, request);
     }
 
+    @PutMapping("/selection/{slot}")
+    public ProfileCosmeticsService.CosmeticsResponse updateSlot(
+            @PathVariable long userId, @PathVariable String slot,
+            @RequestBody SlotRequest request, Authentication authentication) {
+        checkOwner(userId, authentication);
+        return cosmetics.updateSlot(userId, slot, request.itemId());
+    }
+
+    public record SlotRequest(Long itemId) {}
+
     private void checkOwner(long userId, Authentication authentication) {
         if (authentication == null || !authentication.isAuthenticated() || userId <= 0
                 || !Long.toString(userId).equals(authentication.getName())) {

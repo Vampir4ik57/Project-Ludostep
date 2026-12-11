@@ -91,30 +91,9 @@ class _ProfilePanelState extends State<ProfilePanel> {
     if (userId == null) return;
 
     try {
-      var loaded = await AppearancePreferencesStore.instance.load(userId);
-      try {
-        final cosmetics = await ApiClient.instance.getProfileCosmetics(userId);
-        if (cosmetics['selectedFrameCode'] == 'WHEEL_FRAME_EMERALD_VINE') {
-          loaded = loaded.copyWith(frameId: 'emerald_vine');
-        } else if (loaded.frameId == 'emerald_vine') {
-          loaded = loaded.copyWith(frameId: 'forest_energy');
-        }
-        if (cosmetics['selectedBackgroundCode'] == 'WHEEL_BACKGROUND_MISTY_RUINS') {
-          loaded = loaded.copyWith(backgroundId: 'misty_ruins');
-        } else if (loaded.backgroundId == 'misty_ruins') {
-          loaded = loaded.copyWith(backgroundId: 'forest_valley');
-        }
-        if (cosmetics['selectedTitleCode'] == 'TITLE_LUCKY') {
-          loaded = loaded.copyWith(titleId: 'lucky');
-        } else if (loaded.titleId == 'lucky') {
-          loaded = loaded.copyWith(titleId: 'tracker');
-        }
-        await AppearancePreferencesStore.instance.save(userId, loaded);
-      } catch (serverError) {
-        debugPrint('Server profile cosmetics unavailable: ${serverError.runtimeType}');
-      }
-      if (!mounted) return;
-      setState(() => _appearancePreferences = loaded);
+      final snapshot = await AppearancePreferencesStore.instance.refresh(userId);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      setState(() => _appearancePreferences = snapshot.preferences);
     } catch (error, stackTrace) {
       debugPrint('Appearance preferences load error: $error');
       debugPrintStack(stackTrace: stackTrace);
