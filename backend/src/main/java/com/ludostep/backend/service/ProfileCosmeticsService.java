@@ -103,6 +103,31 @@ public class ProfileCosmeticsService {
         return get(userId);
     }
 
+    /** Update exactly one slot; an offline edit must not overwrite other slots. */
+    @Transactional
+    public CosmeticsResponse updateSlot(long userId, String slot, Long itemId) {
+        if (userId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_USER_ID");
+        }
+        String column;
+        String type;
+        switch (slot) {
+            case "frame" -> { column = "selected_avatar_frame_id"; type = "avatar_frame"; }
+            case "background" -> { column = "selected_profile_background_id"; type = "profile_background"; }
+            case "title" -> { column = "selected_title_id"; type = "title"; }
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "UNKNOWN_COSMETIC_SLOT");
+        }
+        validateOwned(userId, itemId, type);
+        // The identifier is selected exclusively from the hard-coded whitelist above.
+        jdbc.update("""
+                INSERT INTO user_profile_cosmetics(user_id, %1$s, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    %1$s = EXCLUDED.%1$s, updated_at = CURRENT_TIMESTAMP
+                """.formatted(column), userId, itemId);
+        return get(userId);
+    }
+
     private void validateOwned(long userId, Long itemId, String expectedType) {
         if (itemId == null) return;
         Boolean owned = jdbc.queryForObject("""

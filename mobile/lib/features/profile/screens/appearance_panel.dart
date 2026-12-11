@@ -19,14 +19,12 @@ class _AppearanceItem {
     required this.name,
     required this.description,
     required this.unlocked,
-    this.serverItemId,
   });
 
   final String id;
   final String name;
   final String description;
   final bool unlocked;
-  final int? serverItemId;
 }
 
 class AppearancePanel extends StatefulWidget {
@@ -53,10 +51,6 @@ class _AppearancePanelState extends State<AppearancePanel> {
   AppearancePreferences _preferences = const AppearancePreferences();
   bool _isLoading = true;
   bool _isSaving = false;
-  bool _serverCosmeticsLoaded = false;
-  int? _serverFrameItemId;
-  int? _serverBackgroundItemId;
-  int? _serverTitleItemId;
   final Map<String, int> _ownedServerItems = {};
 
   List<_AppearanceItem> get _items {
@@ -86,7 +80,7 @@ class _AppearancePanelState extends State<AppearancePanel> {
             name: 'Изумрудная лоза',
             description: 'Золотая рамка с изумрудными листьями',
             unlocked: _ownedServerItems.containsKey('WHEEL_FRAME_EMERALD_VINE'),
-            serverItemId: _ownedServerItems['WHEEL_FRAME_EMERALD_VINE'],
+
           ),
         ];
       case AppearanceCategory.titles:
@@ -114,7 +108,7 @@ class _AppearancePanelState extends State<AppearancePanel> {
             name: 'Везунчик',
             description: 'Титул за удачу в колесе приключений',
             unlocked: _ownedServerItems.containsKey('TITLE_LUCKY'),
-            serverItemId: _ownedServerItems['TITLE_LUCKY'],
+
           ),
         ];
       case AppearanceCategory.backgrounds:
@@ -140,7 +134,7 @@ class _AppearancePanelState extends State<AppearancePanel> {
             name: 'Затерянные руины',
             description: 'Туманная долина с древними руинами',
             unlocked: _ownedServerItems.containsKey('WHEEL_BACKGROUND_MISTY_RUINS'),
-            serverItemId: _ownedServerItems['WHEEL_BACKGROUND_MISTY_RUINS'],
+
           ),
         ];
     }
@@ -194,64 +188,14 @@ class _AppearancePanelState extends State<AppearancePanel> {
     }
 
     try {
-      var preferences = await AppearancePreferencesStore.instance.load(userId);
-      bool serverLoaded = false;
-      int? frameId;
-      int? backgroundId;
-      int? titleId;
-      final owned = <String, int>{};
-
-      try {
-        final response = await ApiClient.instance.getProfileCosmetics(userId);
-        serverLoaded = true;
-        frameId = response['selectedFrameItemId'] as int?;
-        backgroundId = response['selectedBackgroundItemId'] as int?;
-        titleId = response['selectedTitleItemId'] as int?;
-        final rows = response['ownedItems'];
-        if (rows is List) {
-          for (final raw in rows) {
-            if (raw is Map<String, dynamic> &&
-                raw['code'] is String && raw['itemId'] is int) {
-              owned[raw['code'] as String] = raw['itemId'] as int;
-            }
-          }
-        }
-
-        final frameCode = response['selectedFrameCode'];
-        final backgroundCode = response['selectedBackgroundCode'];
-        final titleCode = response['selectedTitleCode'];
-        if (frameCode == 'WHEEL_FRAME_EMERALD_VINE') {
-          preferences = preferences.copyWith(frameId: 'emerald_vine');
-        } else if (preferences.frameId == 'emerald_vine') {
-          preferences = preferences.copyWith(frameId: 'forest_energy');
-        }
-        if (backgroundCode == 'WHEEL_BACKGROUND_MISTY_RUINS') {
-          preferences = preferences.copyWith(backgroundId: 'misty_ruins');
-        } else if (preferences.backgroundId == 'misty_ruins') {
-          preferences = preferences.copyWith(backgroundId: 'forest_valley');
-        }
-        if (titleCode == 'TITLE_LUCKY') {
-          preferences = preferences.copyWith(titleId: 'lucky');
-        } else if (preferences.titleId == 'lucky') {
-          preferences = preferences.copyWith(titleId: 'tracker');
-        }
-        await AppearancePreferencesStore.instance.save(userId, preferences);
-      } catch (error) {
-        // Existing local appearance remains usable when the backend is offline.
-        debugPrint('Server cosmetic inventory unavailable: ${error.runtimeType}');
-      }
-
-      if (!mounted) return;
+      final snapshot = await AppearancePreferencesStore.instance.refresh(userId);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
       setState(() {
         _userId = userId;
-        _preferences = preferences;
-        _serverCosmeticsLoaded = serverLoaded;
-        _serverFrameItemId = frameId;
-        _serverBackgroundItemId = backgroundId;
-        _serverTitleItemId = titleId;
+        _preferences = snapshot.preferences;
         _ownedServerItems
           ..clear()
-          ..addAll(owned);
+          ..addAll(snapshot.owned);
         _isLoading = false;
       });
     } catch (error, stackTrace) {
@@ -287,49 +231,31 @@ class _AppearancePanelState extends State<AppearancePanel> {
       return;
     }
 
-    final updated = switch (widget.category) {
-      AppearanceCategory.avatarFrames => _preferences.copyWith(frameId: item.id),
-      AppearanceCategory.titles => _preferences.copyWith(titleId: item.id),
-      AppearanceCategory.backgrounds => _preferences.copyWith(backgroundId: item.id),
+    final field = switch (widget.category) {
+      AppearanceCategory.avatarFrames => 'frame',
+      AppearanceCategory.titles => 'title',
+      AppearanceCategory.backgrounds => 'background',
     };
-
     setState(() => _isSaving = true);
 
     try {
-      if (item.serverItemId != null && !_serverCosmeticsLoaded) {
-        throw const ApiException('Не удалось проверить предмет на сервере. Подключитесь к интернету и повторите попытку.');
+      final snapshot = await AppearancePreferencesStore.instance.select(userId, field, item.id);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      final actual = switch (widget.category) {
+        AppearanceCategory.avatarFrames => snapshot.preferences.frameId,
+        AppearanceCategory.titles => snapshot.preferences.titleId,
+        AppearanceCategory.backgrounds => snapshot.preferences.backgroundId,
+      };
+      if (actual != item.id) {
+        throw const ApiException('Предмет больше недоступен.');
       }
-
-      if (_serverCosmeticsLoaded) {
-        final frameId = widget.category == AppearanceCategory.avatarFrames
-            ? item.serverItemId
-            : _serverFrameItemId;
-        final backgroundId = widget.category == AppearanceCategory.backgrounds
-            ? item.serverItemId
-            : _serverBackgroundItemId;
-        final titleId = widget.category == AppearanceCategory.titles
-            ? item.serverItemId
-            : _serverTitleItemId;
-
-        final response = await ApiClient.instance.updateProfileCosmetics(
-          userId: userId,
-          frameItemId: frameId,
-          backgroundItemId: backgroundId,
-          titleItemId: titleId,
-        );
-        _serverFrameItemId = response['selectedFrameItemId'] as int?;
-        _serverBackgroundItemId = response['selectedBackgroundItemId'] as int?;
-        _serverTitleItemId = response['selectedTitleItemId'] as int?;
-      }
-
-      await AppearancePreferencesStore.instance.save(userId, updated);
-      if (!mounted) return;
       final label = switch (widget.category) {
         AppearanceCategory.avatarFrames => 'Рамка «${item.name}» выбрана.',
         AppearanceCategory.titles => 'Титул «${item.name}» выбран.',
         AppearanceCategory.backgrounds => 'Фон «${item.name}» выбран.',
       };
-      Navigator.of(context).pop(AppearancePanelResult(message: label));
+      Navigator.of(context).pop(AppearancePanelResult(message: snapshot.pending.contains(field)
+          ? '$label Изменение сохранено локально и ожидает синхронизации.' : label));
     } catch (error, stackTrace) {
       debugPrint('Appearance preference save error: $error');
       debugPrintStack(stackTrace: stackTrace);

@@ -903,6 +903,21 @@ class ApiClient {
     return result;
   }
 
+  Future<Map<String, dynamic>?> getCompletedWheelSpin(int userId, String operationId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    try {
+      final result = await _request(method: 'GET',
+        path: '/api/users/$userId/wheel/spin/$operationId');
+      _checkEpoch(epoch);
+      return result;
+    } on ApiException catch (error) {
+      _checkEpoch(epoch);
+      if (error.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> getWheelHistory(
     int userId, {
     int limit = 20,
@@ -954,6 +969,21 @@ class ApiClient {
         'titleItemId': titleItemId,
       },
     );
+    _checkEpoch(epoch);
+    return result;
+  }
+
+  Future<Map<String, dynamic>> updateProfileCosmeticSlot({
+    required int userId, required String slot, required int? itemId,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    final result = await _request(method: 'PUT',
+      path: '/api/users/$userId/profile/cosmetics/selection/$slot',
+      withCsrf: true, body: {'itemId': itemId});
     _checkEpoch(epoch);
     return result;
   }

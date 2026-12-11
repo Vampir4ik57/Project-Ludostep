@@ -59,6 +59,15 @@ public class WheelService {
                 rarities.stream().map(Rarity::toInfo).toList());
     }
 
+    @Transactional(readOnly = true)
+    public SpinResult completedSpin(long userId, UUID operationId) {
+        SpinRow previous = findSpin(userId, operationId);
+        if (previous == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "WHEEL_SPIN_NOT_FOUND");
+        }
+        return toResult(previous, resources.balance(userId).balance(), true);
+    }
+
     /**
      * Spins the wheel once. Repeating the same (userId, operationId) returns
      * the persisted result and never charges the user a second time.
@@ -157,11 +166,12 @@ public class WheelService {
                     "WHEEL_BACKGROUND_MISTY_RUINS", operationId);
             case "title" -> grantCosmetic(userId, spinCost, category, rarity,
                     "TITLE_LUCKY", operationId);
-            // Until the route feature exists, the red sector is deliberately a
-            // non-granting placeholder. The spin cost is still paid and logged.
-            case "route" -> new Award(
-                    "ROUTE_PLACEHOLDER", "Маршрут скоро появится", "route_placeholder",
-                    null, null, null, null, null, false, null);
+            case "route" -> {
+                resources.grantWheelReward(userId, spinCost,
+                        operationKey(userId, operationId, "route-refund"));
+                yield new Award("ROUTE_REFUND", "Стоимость вращения возвращена",
+                        "route_placeholder", spinCost, null, null, null, null, false, null);
+            }
             default -> throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE, "UNKNOWN_WHEEL_CATEGORY");
         };

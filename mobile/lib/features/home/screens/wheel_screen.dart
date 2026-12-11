@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../../core/database/local_settings_cache.dart';
 import '../../../core/network/api_client.dart';
 import '../../inventory/services/bonus_inventory_service.dart';
+import '../../profile/services/appearance_preferences.dart';
 import '../../resources/models/resource_snapshot.dart';
 import '../../resources/repositories/resource_cache.dart';
 import 'expedition_background_painter.dart';
@@ -17,12 +18,14 @@ class WheelScreen extends StatefulWidget {
   const WheelScreen({
     super.key,
     required this.resourceBalance,
+    required this.prepareSpin,
     required this.onInventoryPressed,
     required this.onProfilePressed,
     this.onResourceBalanceChanged,
   });
 
   final int? resourceBalance;
+  final Future<bool> Function() prepareSpin;
   final VoidCallback onInventoryPressed;
   final VoidCallback onProfilePressed;
   final ValueChanged<int?>? onResourceBalanceChanged;
@@ -103,6 +106,7 @@ class _WheelScreenState extends State<WheelScreen>
   double _rotation = 0;
   bool _isSpinning = false;
   bool _isLoading = true;
+  bool _hasPending = false;
   int _spinCost = 100;
   int? _serverBalance;
   int? _userId;
@@ -110,6 +114,7 @@ class _WheelScreenState extends State<WheelScreen>
   Map<String, int> _categoryChances = const {};
   Map<String, int> _rarityChances = const {};
 
+  static final Set<int> _activeSpins = {};
   static const String _pendingSpinKey = 'wheel.pending_operation_id';
 
   @override
@@ -171,6 +176,9 @@ class _WheelScreenState extends State<WheelScreen>
     });
 
     try {
+      final pending = await _pendingOperationId(userId);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      setState(() => _hasPending = pending != null);
       final info = await ApiClient.instance.getWheelInfo(userId);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
 
@@ -222,7 +230,7 @@ class _WheelScreenState extends State<WheelScreen>
     }
   }
 
-  Future<String> _pendingOperationId(int userId) async {
+  Future<String?> _pendingOperationId(int userId) async {
     final cached = await LocalSettingsCache.instance.read(userId, _pendingSpinKey);
     if (cached != null &&
         RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89a-fA-F][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
@@ -230,13 +238,14 @@ class _WheelScreenState extends State<WheelScreen>
       return cached.trim();
     }
 
-    final operationId = newBonusOperationId();
-    await LocalSettingsCache.instance.write(userId, _pendingSpinKey, operationId);
-    return operationId;
+    return null;
   }
 
   Future<void> _clearPendingOperation(int userId) async {
     await LocalSettingsCache.instance.write(userId, _pendingSpinKey, '');
+    if (mounted && ApiClient.instance.currentUser?.id == userId) {
+      setState(() => _hasPending = false);
+    }
   }
 
   Future<void> _spin() async {
@@ -247,36 +256,58 @@ class _WheelScreenState extends State<WheelScreen>
       return;
     }
 
+    if (!_activeSpins.add(userId)) {
+      _showMessage('Предыдущее вращение ещё обрабатывается. Повтори попытку.');
+      return;
+    }
     setState(() => _isSpinning = true);
 
     try {
-      // If the displayed balance is below the cost, refresh it first. This
-      // avoids showing a stale warning after a background step sync or reward.
-      final knownBalance = _serverBalance ?? widget.resourceBalance;
-      if (knownBalance != null && knownBalance < _spinCost) {
+      var operationId = await _pendingOperationId(userId);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      Map<String, dynamic>? result;
+      // A lookup cannot spend resources. Recover a committed spin before
+      // checking the balance or attempting any new paid operation.
+      if (operationId != null) {
+        if (ApiClient.instance.connection != SessionConnection.online &&
+            !await ApiClient.instance.recoverConnection(userId)) {
+          throw const ApiException('Подключись к серверу, чтобы получить результат.');
+        }
+        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+        result = await ApiClient.instance.getCompletedWheelSpin(userId, operationId);
+      }
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      if (result == null) {
+        if (!await widget.prepareSpin()) {
+          throw const ApiException('Не удалось синхронизировать шаги. Повтори попытку.');
+        }
+        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
         final freshBalance = await _fetchAndApplyWheelBalance(userId);
         if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-        if (freshBalance != null && freshBalance < _spinCost) {
+        if (freshBalance == null) return;
+        // If a pending operation exists, a concurrent original request could
+        // have committed after the lookup. Let the server replay it even at 0.
+        if (operationId == null && freshBalance < _spinCost) {
           setState(() => _isSpinning = false);
-          _showInsufficientResourcesNotice(
-            requiredAmount: _spinCost,
-            availableAmount: freshBalance,
-          );
+          _showInsufficientResourcesNotice(requiredAmount: _spinCost,
+              availableAmount: freshBalance);
           return;
         }
+        if (operationId == null) {
+          operationId = newBonusOperationId();
+          await LocalSettingsCache.instance.write(userId, _pendingSpinKey, operationId);
+          if (mounted && ApiClient.instance.currentUser?.id == userId) {
+            setState(() => _hasPending = true);
+          }
+        }
+        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+        result = await ApiClient.instance.spinWheel(userId: userId, operationId: operationId);
       }
-
-      final operationId = await _pendingOperationId(userId);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
 
-      // The server decides both category and rarity. The client only animates
-      // the already persisted result; it never rolls a prize locally.
-      final result = await ApiClient.instance.spinWheel(
-        userId: userId,
-        operationId: operationId,
-      );
-      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-
+      if (result['operationId']?.toString().toLowerCase() != operationId?.toLowerCase()) {
+        throw const FormatException('Сервер вернул результат другой операции.');
+      }
       final categoryCode = result['categoryCode'];
       final rarityCode = result['rarityCode'];
       if (categoryCode is! String || rarityCode is! String) {
@@ -299,19 +330,15 @@ class _WheelScreenState extends State<WheelScreen>
       await _refreshAfterSpin(userId, result);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
 
-      await _clearPendingOperation(userId);
-      if (!mounted) return;
-      setState(() => _isSpinning = false);
       await _showSpinResult(result);
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      await _clearPendingOperation(userId);
     } on TickerCanceled {
       // Keep the operation ID. A later retry will retrieve the same server spin.
       if (mounted) setState(() => _isSpinning = false);
     } on ApiException catch (error) {
-      if ([400, 403, 404, 409, 422].contains(error.statusCode)) {
-        await _clearPendingOperation(userId);
-      }
-
       if (_isInsufficientResourcesError(error)) {
+        await _clearPendingOperation(userId);
         // The server is authoritative: a concurrent transaction may have
         // changed the balance after the screen was opened.
         int? available;
@@ -338,6 +365,9 @@ class _WheelScreenState extends State<WheelScreen>
       _showMessage(error is FormatException
           ? error.message
           : 'Не удалось выполнить вращение. Повтори попытку.');
+    } finally {
+      _activeSpins.remove(userId);
+      if (mounted) setState(() => _isSpinning = false);
     }
   }
 
@@ -665,6 +695,9 @@ class _WheelScreenState extends State<WheelScreen>
         );
         await ResourceCache.instance.save(userId, snapshot, generation);
       }
+      if (rewardType == 'cosmetic') {
+        await AppearancePreferencesStore.instance.refresh(userId);
+      }
       final displayed = await ResourceCache.instance.displayBalance(userId);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
       setState(() => _serverBalance = displayed ?? _serverBalance);
@@ -674,7 +707,7 @@ class _WheelScreenState extends State<WheelScreen>
       // the next resource/inventory refresh will reconcile the local cache.
       debugPrint('Wheel post-spin refresh error: ${error.runtimeType}');
       final balance = result['resourceBalance'];
-      if (balance is int && mounted) {
+      if (balance is int && mounted && ApiClient.instance.currentUser?.id == userId) {
         setState(() => _serverBalance = balance);
         widget.onResourceBalanceChanged?.call(balance);
       }
@@ -708,7 +741,9 @@ class _WheelScreenState extends State<WheelScreen>
 
     String detail;
     if (routePlaceholder) {
-      detail = 'Этот сектор уже отмечен на карте, но система маршрутов пока готовится. Очки за вращение списаны, маршрут будет добавлен позже.';
+      detail = result['rewardCode'] == 'ROUTE_REFUND'
+          ? 'Маршруты пока недоступны. Возвращено $amount ОО — полная стоимость вращения.'
+          : 'Маршруты пока недоступны. Это вращение было выполнено до введения возврата стоимости.';
     } else if (duplicate) {
       detail = 'Предмет уже есть в коллекции. Вместо повтора начислено ${amount ?? result['duplicateCompensation'] ?? 0} ОО.';
     } else if (rewardType == 'resource') {
@@ -989,9 +1024,11 @@ class _WheelScreenState extends State<WheelScreen>
             ? null
             : _isLoading
                 ? null
-                : _loadError != null
-                    ? _loadWheelInfo
-                    : _spin,
+                : _hasPending
+                    ? _spin
+                    : _loadError != null
+                        ? _loadWheelInfo
+                        : _spin,
         style: FilledButton.styleFrom(
           backgroundColor: _mint,
           disabledBackgroundColor: _mint.withValues(alpha: 0.62),
@@ -1006,9 +1043,11 @@ class _WheelScreenState extends State<WheelScreen>
               ? 'Крутится...'
               : _isLoading
                   ? 'Загрузка...'
-                  : _loadError != null
-                      ? 'Повторить загрузку'
-                      : 'Крутить',
+                  : _hasPending
+                      ? 'Получить результат'
+                      : _loadError != null
+                          ? 'Повторить загрузку'
+                          : 'Крутить',
           style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
