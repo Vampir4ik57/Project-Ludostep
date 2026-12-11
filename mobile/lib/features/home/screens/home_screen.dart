@@ -26,6 +26,7 @@ import '../../step_tracking/repositories/step_sync_repository.dart';
 import '../../step_tracking/repositories/step_attribution_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
+import '../../achievements/screens/achievements_screen.dart';
 import '../../inventory/screens/inventory_screen.dart';
 import '../../inventory/services/bonus_inventory_service.dart';
 import 'wheel_screen.dart';
@@ -76,6 +77,7 @@ class _HomeScreenState extends State<HomeScreen>
   // 3 — награды, 4 — карта.
   int _selectedIndex = 2;
   int _tasksRevision = 0;
+  int _achievementsRevision = 0;
 
   final ScrollController _scrollController = ScrollController(
     initialScrollOffset: 0,
@@ -341,7 +343,9 @@ class _HomeScreenState extends State<HomeScreen>
       try { await api.recoverConnection(userId); } catch (_) { /* Retry later. */ }
       if (api.currentUser == null && mounted && !_isLoggingOut) await _logout();
     }
-    if (mounted && !_isLoggingOut) setState(() {});
+    if (mounted && !_isLoggingOut) setState(() {
+      if (ok) _achievementsRevision++;
+    });
     await _refreshDisplayedResource(userId);
     if (ok && _streakHistoryReady && mounted && !_isLoggingOut &&
         api.currentUser?.id == userId) {
@@ -382,6 +386,7 @@ class _HomeScreenState extends State<HomeScreen>
       );
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
 
+      if (_selectedIndex == 3) setState(() => _achievementsRevision++);
       if (_selectedIndex != 2 || ModalRoute.of(context)?.isCurrent != true) return;
       final status = StreakStatus.fromJson(json);
       if (status.requiresRestoreChoice || status.requiresResetNotice) {
@@ -2079,12 +2084,20 @@ class _HomeScreenState extends State<HomeScreen>
         );
         break;
       case 3:
-        page = _buildPlaceholderPage(
-          icon: Icons.star_outline_rounded,
-          title: 'Награды',
-          description: 'Здесь будут собираться достижения, '
-              'предметы и коллекционные награды.',
-        );
+        final achievementUserId = ApiClient.instance.currentUser?.id;
+        page = achievementUserId == null
+            ? _buildPlaceholderPage(icon: Icons.star_outline_rounded,
+                title: 'Достижения', description: 'Войдите в аккаунт.')
+            : AchievementsScreen(
+                key: ValueKey('achievements-$achievementUserId'),
+                userId: achievementUserId,
+                revision: _achievementsRevision,
+                online: ApiClient.instance.connection == SessionConnection.online,
+                onInventory: () => unawaited(_openInventory()),
+                onProfile: () => unawaited(_showProfilePanel()),
+                prepareClaim: () => _prepareWheelSpin(achievementUserId),
+                onRewardsUpdated: () => _refreshDisplayedResource(achievementUserId),
+              );
         break;
       case 4:
         page = _buildPlaceholderPage(
