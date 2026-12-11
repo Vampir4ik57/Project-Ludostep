@@ -28,12 +28,13 @@ class UserValidationAdditionalTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
-            "{\"displayName\":\"\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
-            "{\"displayName\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"not-an-email\",\"password\":\"password123\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"short\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"birthDate\":\"2999-01-01\"}",
-            "{\"displayName\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"gender\":\"other\"}"
+            "{\"username\":\"\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
+            "{\"username\":\"ab\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
+            "{\"username\":\"bad name\",\"email\":\"a@example.com\",\"password\":\"password123\"}",
+            "{\"username\":\"Alice\",\"email\":\"not-an-email\",\"password\":\"password123\"}",
+            "{\"username\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"short\"}",
+            "{\"username\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"birthDate\":\"2999-01-01\"}",
+            "{\"username\":\"Alice\",\"email\":\"a@example.com\",\"password\":\"password123\",\"gender\":\"other\"}"
     })
     void registrationRejectsInvalidInput(String body) throws Exception {
         mockMvc.perform(post("/api/users").with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
@@ -44,8 +45,8 @@ class UserValidationAdditionalTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
-            "{\"email\":\"not-an-email\",\"password\":\"password123\"}",
-            "{\"email\":\"a@example.com\",\"password\":\"\"}"
+            "{\"identifier\":\"\",\"password\":\"password123\"}",
+            "{\"identifier\":\"a@example.com\",\"password\":\"\"}"
     })
     void loginRejectsInvalidInput(String body) throws Exception {
         mockMvc.perform(post("/api/users/login").with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))

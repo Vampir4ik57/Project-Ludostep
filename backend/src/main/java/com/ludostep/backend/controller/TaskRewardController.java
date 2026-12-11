@@ -1,6 +1,9 @@
 package com.ludostep.backend.controller;
 
 import com.ludostep.backend.service.TaskRewardService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +30,41 @@ public class TaskRewardController {
         return Map.of("claims", tasks.claims(userId, fromDate));
     }
 
+    @PutMapping("/daily-goal")
+    public Map<String, String> saveDailyGoal(
+            @PathVariable("userId") long userId,
+            @Valid @RequestBody DailyGoalRequest request,
+            Authentication auth) {
+        checkOwner(userId, auth);
+        tasks.saveDailyGoal(userId, request.dailyGoal());
+        return Map.of("status", "saved");
+    }
+
+    @PostMapping("/collect-expired")
+    public Map<String, Integer> collectExpired(
+            @PathVariable("userId") long userId,
+            @Valid @RequestBody DailyGoalRequest request,
+            Authentication auth) {
+        checkOwner(userId, auth);
+        return Map.of("collectedCount", tasks.collectExpired(userId, request.dailyGoal()).size());
+    }
+
+    @GetMapping("/auto-collections/pending")
+    public Map<String, List<TaskRewardService.AutoCollectedTask>> pendingAutoCollections(
+            @PathVariable("userId") long userId,
+            Authentication auth) {
+        checkOwner(userId, auth);
+        return Map.of("rewards", tasks.pendingAutoCollections(userId));
+    }
+
+    @PostMapping("/auto-collections/acknowledge")
+    public void acknowledgeAutoCollections(
+            @PathVariable("userId") long userId,
+            Authentication auth) {
+        checkOwner(userId, auth);
+        tasks.acknowledgeAutoCollections(userId);
+    }
+
     @PostMapping("/{taskCode}/claim")
     public TaskRewardService.ClaimResult claim(
             @PathVariable("userId") long userId,
@@ -48,4 +86,7 @@ public class TaskRewardController {
     }
 
     public record ClaimRequest(LocalDate periodStart, int dailyGoal) {}
+
+    public record DailyGoalRequest(
+            @Min(5_000) @Max(15_000) int dailyGoal) {}
 }

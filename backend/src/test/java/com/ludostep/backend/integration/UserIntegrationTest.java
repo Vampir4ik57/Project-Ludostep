@@ -36,6 +36,7 @@ class UserIntegrationTest {
     @Test
     void getUserById_shouldReturnUser_whenUserExists() throws Exception {
         User user = new User();
+        user.setUsername("integration-test-user");
         user.setDisplayName("IntegrationTestUser");
         user.setPasswordHash("integration-test-hash");
         user.setEmail("test@example.com");
@@ -59,7 +60,7 @@ class UserIntegrationTest {
     void register_shouldCreateUser_whenDataIsValid() throws Exception {
         String request = """
             {
-                "displayName": "registration-test",
+                "username": "registration-test",
                 "email": "registration@example.com",
                 "password": "password123"
             }
@@ -70,8 +71,8 @@ class UserIntegrationTest {
                         .content(request))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").exists())
-                .andExpect(jsonPath("$.username").doesNotExist())
-                .andExpect(jsonPath("$.displayName").value("registration-test"))
+                .andExpect(jsonPath("$.username").value("registration-test"))
+                .andExpect(jsonPath("$.displayName").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.email").value("registration@example.com"))
                 .andExpect(jsonPath("$.passwordHash").doesNotExist());
     }
@@ -81,7 +82,7 @@ class UserIntegrationTest {
     @Test
     void sessionAndParametersLifecycle() throws Exception {
         String registration = """
-                {"displayName":"lifecycle-user","email":"lifecycle@example.com","password":"password123"}
+                {"username":"lifecycle-user","email":"lifecycle@example.com","password":"password123"}
                 """;
         mockMvc.perform(post("/api/users").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
                 .contentType(MediaType.APPLICATION_JSON).content(registration)).andExpect(status().isCreated());
@@ -121,7 +122,7 @@ class UserIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals(count, userRepository.count());
         mockMvc.perform(get(url).session(session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.gender").value("Женский"));
-        User other = new User(); other.setDisplayName("OtherLifecycle"); other.setEmail("other-lifecycle@example.com"); other.setPasswordHash("hash");
+        User other = new User(); other.setUsername("other-lifecycle"); other.setDisplayName("OtherLifecycle"); other.setEmail("other-lifecycle@example.com"); other.setPasswordHash("hash");
         Long otherId = userRepository.saveAndFlush(other).getId();
         String otherUrl = "/api/users/" + otherId + "/parameters";
         mockMvc.perform(get(otherUrl).session(session)).andExpect(status().isForbidden());

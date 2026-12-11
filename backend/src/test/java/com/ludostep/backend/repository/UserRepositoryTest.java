@@ -65,6 +65,7 @@ class UserRepositoryTest {
     private User createUser(String displayName) {
         User user = new User();
 
+        user.setUsername("test-" + displayName.toLowerCase().replaceAll("[^a-z0-9]+", "-"));
         user.setDisplayName(displayName);
         user.setPasswordHash("test-password-hash");
         user.setEmail("test@example.com");

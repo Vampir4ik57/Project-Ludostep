@@ -9,7 +9,11 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findByEmail(String email);
 
+    Optional<User> findByUsernameIgnoreCase(String username);
+
     boolean existsByEmail(String email);
+
+    boolean existsByUsernameIgnoreCase(String username);
 
     boolean existsByEmailAndIdNot(String email, Long id);
 }

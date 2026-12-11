@@ -1,13 +1,14 @@
 package com.ludostep.backend.dto;
 
-import jakarta.validation.constraints.*;
+import com.fasterxml.jackson.annotation.JsonAlias;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 public record UserLoginRequest(
-
-        @NotBlank
-        @Email
-        @Size(max = 254)
-        String email,
+        @JsonAlias("email")
+        @NotBlank(message = "Email or username is required")
+        @Size(max = 254, message = "Login must not exceed 254 characters")
+        String identifier,
 
         @NotBlank
         @Size(max = 72)
