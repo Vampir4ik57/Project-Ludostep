@@ -2,13 +2,17 @@ package com.ludostep.backend.dto;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.time.LocalDate;
 
 public record UserRegistrationRequest(
+        @NotBlank(message = "Username is required")
+        @Size(min = 3, max = 50, message = "Username must contain between 3 and 50 characters")
+        @Pattern(regexp = "^[\\p{L}\\p{N}_.-]+$", message = "Username may contain letters, numbers, dot, underscore and hyphen")
+        String username,
 
-        @NotBlank(message = "Display name is required")
         @Size(max = 50, message = "Display name must not exceed 50 characters")
         String displayName,
 
@@ -25,7 +29,7 @@ public record UserRegistrationRequest(
         @jakarta.validation.constraints.Past
         LocalDate birthDate,
 
-        @jakarta.validation.constraints.Pattern(regexp = "Мужской|Женский")
+        @Pattern(regexp = "Мужской|Женский")
         String gender
 ) {
     @jakarta.validation.constraints.AssertTrue(message = "Password must not exceed 72 UTF-8 bytes")

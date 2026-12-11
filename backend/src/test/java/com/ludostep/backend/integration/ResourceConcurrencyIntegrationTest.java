@@ -37,6 +37,7 @@ class ResourceConcurrencyIntegrationTest {
     @BeforeEach void createAccount() {
         String name = "resources-concurrency-" + UUID.randomUUID();
         User user = new User();
+        user.setUsername("resource-test-" + UUID.randomUUID().toString().replace("-", ""));
         user.setDisplayName("Resource test");
         user.setEmail(name + "@example.com");
         user.setPasswordHash("test-hash");

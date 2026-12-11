@@ -39,6 +39,7 @@ class BonusInventoryIntegrationTest {
 
     private long account() {
         User user = new User();
+        user.setUsername("bonus-test-" + UUID.randomUUID().toString().replace("-", ""));
         user.setDisplayName("Bonus test");
         user.setEmail(UUID.randomUUID() + "@example.com");
         user.setPasswordHash("test-hash");

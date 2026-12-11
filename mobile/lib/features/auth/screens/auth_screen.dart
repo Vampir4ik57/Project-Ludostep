@@ -30,7 +30,7 @@ class _AuthScreenState extends State<AuthScreen>
       GlobalKey<FormState>();
 
   // Контроллеры регистрации.
-  final TextEditingController _displayNameController =
+  final TextEditingController _usernameController =
       TextEditingController();
 
   final TextEditingController _emailController =
@@ -90,7 +90,7 @@ class _AuthScreenState extends State<AuthScreen>
   {
     _modeController.dispose();
 
-    _displayNameController.dispose();
+    _usernameController.dispose();
     _emailController.dispose();
     _registerPasswordController.dispose();
     _confirmPasswordController.dispose();
@@ -241,7 +241,7 @@ class _AuthScreenState extends State<AuthScreen>
       if (_isRegistering)
       {
         final user = await ApiClient.instance.registerAndLogin(
-          displayName: _displayNameController.text.trim(),
+          username: _usernameController.text.trim(),
           email: _emailController.text,
           password: _registerPasswordController.text,
         );
@@ -371,32 +371,37 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
-  // Неуникальное отображаемое имя при регистрации.
-  Widget _buildDisplayNameField()
+  // Уникальный обязательный логин. Отображаемое имя заполняется позже в профиле.
+  Widget _buildUsernameField()
   {
     return TextFormField(
-      controller: _displayNameController,
+      controller: _usernameController,
 
       keyboardType: TextInputType.text,
       textInputAction: TextInputAction.next,
       textCapitalization: TextCapitalization.none,
 
       decoration: _inputDecoration(
-        'Имя',
-        'Как к вам обращаться?',
-        Icons.person_outline,
+        'Логин',
+        'Придумайте уникальный логин',
+        Icons.alternate_email,
       ),
 
       validator: (value)
       {
         if (value == null || value.trim().isEmpty)
         {
-          return 'Введите имя';
+          return 'Введите логин';
         }
 
-        if (value.trim().length > 50)
+        final username = value.trim();
+        if (username.length < 3 || username.length > 50)
         {
-          return 'Максимум 50 символов';
+          return 'От 3 до 50 символов';
+        }
+        if (!RegExp(r'^[\p{L}\p{N}_.-]+$', unicode: true).hasMatch(username))
+        {
+          return 'Используйте буквы, цифры, точку, дефис или подчёркивание';
         }
 
         return null;
@@ -440,19 +445,19 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
-  // Поле email при входе: текущий backend ищет пользователя по email.
+  // Для входа можно указать email или уникальный логин.
   Widget _buildLoginField()
   {
     return TextFormField(
       controller: _loginController,
 
-      keyboardType: TextInputType.emailAddress,
+      keyboardType: TextInputType.text,
       textInputAction: TextInputAction.next,
       textCapitalization: TextCapitalization.none,
 
       decoration: _inputDecoration(
-        'Email',
-        'Введите email аккаунта',
+        'Email или логин',
+        'Введите email или логин аккаунта',
         Icons.person_outline,
       ),
 
@@ -460,13 +465,12 @@ class _AuthScreenState extends State<AuthScreen>
       {
         if (value == null || value.trim().isEmpty)
         {
-          return 'Введите email';
+          return 'Введите email или логин';
         }
 
-        final emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-        if (!emailPattern.hasMatch(value.trim()))
+        if (value.trim().length > 254)
         {
-          return 'Введите корректный email';
+          return 'Слишком длинный логин';
         }
 
         return null;
@@ -616,7 +620,7 @@ class _AuthScreenState extends State<AuthScreen>
         crossAxisAlignment: CrossAxisAlignment.stretch,
 
         children: [
-          _buildDisplayNameField(),
+          _buildUsernameField(),
 
           const SizedBox(height: 16),
 

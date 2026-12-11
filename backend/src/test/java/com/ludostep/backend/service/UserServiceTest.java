@@ -8,6 +8,7 @@ import static org.mockito.Mockito.*;
 
 import com.ludostep.backend.repository.UserRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -27,6 +28,9 @@ class UserServiceTest {
 
     @Mock
     private PasswordEncoder passwordEncoder;
+
+    @Mock
+    private WelcomeGiftService welcomeGiftService;
 
     @InjectMocks
     private UserService userService;
@@ -65,43 +69,51 @@ class UserServiceTest {
     void register_shouldSaveUser_whenDataIsValid() {
         UserRegistrationRequest request = new UserRegistrationRequest(
                 "test-user",
+                null,
                 "test@example.com",
                 "password123",
                 null,
                 null
         );
 
-        when(userRepository.existsByEmail("test@example.com"))
-                .thenReturn(false);
+        when(userRepository.existsByUsernameIgnoreCase("test-user")).thenReturn(false);
+        when(userRepository.existsByEmail("test@example.com")).thenReturn(false);
 
         when(passwordEncoder.encode("password123"))
                 .thenReturn("bcrypt-hash");
 
-        when(userRepository.save(any(User.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(userRepository.saveAndFlush(any(User.class)))
+                .thenAnswer(invocation -> {
+                    User saved = invocation.getArgument(0);
+                    ReflectionTestUtils.setField(saved, "id", 42L);
+                    return saved;
+                });
 
         User result = userService.register(request);
 
-        assertEquals("test-user", result.getDisplayName());
+        assertEquals("test-user", result.getUsername());
+        assertNull(result.getDisplayName());
         assertEquals("test@example.com", result.getEmail());
         assertEquals("bcrypt-hash", result.getPasswordHash());
+        verify(welcomeGiftService).grantToNewUser(42L);
 
         verify(passwordEncoder).encode("password123");
-        verify(userRepository).save(any(User.class));
+        verify(userRepository).saveAndFlush(any(User.class));
     }
 
     @Test
     void register_shouldThrowException_whenEmailAlreadyExists() {
         UserRegistrationRequest request = new UserRegistrationRequest(
                 "another-user",
+                null,
                 "test@example.com",
                 "password123",
                 null,
                 null
         );
 
-        when(userRepository.existsByEmail("test@example.com"))
-                .thenReturn(true);
+        when(userRepository.existsByUsernameIgnoreCase("another-user")).thenReturn(false);
+        when(userRepository.existsByEmail("test@example.com")).thenReturn(true);
 
         org.springframework.web.server.ResponseStatusException exception = assertThrows(
                 org.springframework.web.server.ResponseStatusException.class,
@@ -109,7 +121,7 @@ class UserServiceTest {
         );
         assertEquals(409, exception.getStatusCode().value());
 
-        verify(userRepository, never()).save(any(User.class));
+        verify(userRepository, never()).saveAndFlush(any(User.class));
         verify(passwordEncoder, never()).encode(anyString());
     }
 

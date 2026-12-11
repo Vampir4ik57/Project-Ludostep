@@ -11,6 +11,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/network/server_config.dart';
 import '../../developer/developer_screen.dart';
 import '../../onboarding/screens/welcome_screen.dart';
+import '../../onboarding/widgets/welcome_gift_dialog.dart';
 import '../../profile/widgets/profile_panel.dart';
 import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
@@ -121,6 +122,9 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void>? _dailyGoalReady;
   bool _streakCheckInFlight = false;
   bool _streakDialogOpen = false;
+  bool _welcomeGiftChecked = false;
+  bool _welcomeGiftDialogOpen = false;
+  Future<void>? _welcomeGiftFlow;
   bool _streakHistoryReady = true;
   String _distanceUnit = 'km';
 
@@ -142,6 +146,9 @@ class _HomeScreenState extends State<HomeScreen>
       },
     );
     _dailyGoalReady = _loadDailyGoal();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_ensureWelcomeGiftShown());
+    });
     unawaited(_refreshNetworkAndSteps());
     _loadAppSettings();
     _startStepTimer();
@@ -271,6 +278,21 @@ class _HomeScreenState extends State<HomeScreen>
         });
       }
 
+      // The backend stores today's goal so expired tasks can be evaluated
+      // without trusting a client-supplied value at the time of collection.
+      try
+      {
+        await ApiClient.instance.saveTaskDailyGoal(
+          userId: userId,
+          dailyGoal: settings.dailyStepGoal,
+        );
+      }
+      catch (goalSyncError, goalSyncStackTrace)
+      {
+        debugPrint('Daily goal sync error: $goalSyncError');
+        debugPrintStack(stackTrace: goalSyncStackTrace);
+      }
+
       // Восстанавливаем расписание текущего пользователя после запуска приложения
       // или переключения аккаунта. Разрешение повторно не запрашивается.
       try
@@ -348,6 +370,89 @@ class _HomeScreenState extends State<HomeScreen>
     return ok;
   }
 
+  Future<void> _ensureWelcomeGiftShown() {
+    if (_welcomeGiftChecked || !mounted || _isLoggingOut) {
+      return Future<void>.value();
+    }
+    final active = _welcomeGiftFlow;
+    if (active != null) return active;
+
+    late final Future<void> flow;
+    flow = _showWelcomeGiftIfPending().whenComplete(() {
+      if (identical(_welcomeGiftFlow, flow)) _welcomeGiftFlow = null;
+    });
+    _welcomeGiftFlow = flow;
+    return flow;
+  }
+
+  Future<void> _showWelcomeGiftIfPending() async {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null || _welcomeGiftDialogOpen || !mounted || _isLoggingOut) {
+      return;
+    }
+
+    try {
+      final gift = await ApiClient.instance.getWelcomeGift(userId);
+      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) {
+        return;
+      }
+      _welcomeGiftChecked = true;
+      if (gift['eligible'] != true) return;
+
+      final amount = gift['amount'];
+      if (amount is! num || amount.toInt() != 200) {
+        debugPrint('Welcome gift response has an unexpected amount.');
+        return;
+      }
+
+      _welcomeGiftDialogOpen = true;
+      final destination = await showDialog<int>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => WelcomeGiftDialog(
+          onDestinationSelected: (index) {
+            Navigator.of(dialogContext).pop(index);
+          },
+        ),
+      );
+
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      if (destination != null) {
+        setState(() => _selectedIndex = destination);
+      }
+
+      try {
+        await ApiClient.instance.acknowledgeWelcomeGift(userId);
+      } catch (error, stackTrace) {
+        // If acknowledgement fails, the server keeps the gift pending and
+        // the dialog can be shown again on the next launch.
+        debugPrint('Welcome gift acknowledgement failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+
+      // The welcome gift was credited during registration. Refresh the local
+      // resource snapshot so the visible balance includes the 200 ОО gift.
+      try {
+        final synchronized = await StepSyncRuntime.run(
+          userId,
+          refreshBalance: true,
+        );
+        if (synchronized && mounted && ApiClient.instance.currentUser?.id == userId) {
+          await _refreshDisplayedResource(userId);
+        }
+      } catch (error, stackTrace) {
+        debugPrint('Welcome gift balance refresh failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+    } catch (error, stackTrace) {
+      // A welcome-gift lookup must never block the home screen.
+      debugPrint('Welcome gift lookup failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    } finally {
+      _welcomeGiftDialogOpen = false;
+    }
+  }
+
   Future<void> _checkStreak(int userId) async {
     if (_streakCheckInFlight || !mounted || _isLoggingOut ||
         ApiClient.instance.currentUser?.id != userId) {
@@ -357,6 +462,7 @@ class _HomeScreenState extends State<HomeScreen>
     _streakCheckInFlight = true;
     try {
       await _dailyGoalReady;
+      await _ensureWelcomeGiftShown();
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
 
       final json = await ApiClient.instance.checkStreak(
