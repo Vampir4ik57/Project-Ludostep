@@ -29,6 +29,7 @@ class ResourceConcurrencyIntegrationTest {
     @Autowired UserRepository users;
     @Autowired DailyStepsService steps;
     @Autowired ResourceService resources;
+    @Autowired com.ludostep.backend.service.AchievementService achievements;
     @Autowired BonusService bonuses;
     @Autowired JdbcTemplate jdbc;
     private long userId;
@@ -160,5 +161,15 @@ class ResourceConcurrencyIntegrationTest {
         assertEquals(1, bonuses.activations(userId).size());
         assertEquals(1, jdbc.queryForObject("SELECT quantity FROM user_bonuses WHERE user_id=? AND bonuses_id=?",
                 Integer.class, userId, bonus));
+    }
+    @Test void simultaneousAchievementClaimsPayOnce() throws Exception {
+        steps.sync(userId, DATE, 100000);
+        long before = resources.balance(userId).balance();
+        long id = achievements.snapshot(userId).achievements().stream()
+                .filter(a -> a.code().equals("STEPS_100K")).findFirst().orElseThrow().id();
+        var result = parallel(() -> achievements.claim(userId, id), () -> achievements.claim(userId, id));
+        assertNotEquals(result.first().replayed(), result.second().replayed());
+        assertEquals(before + 100, resources.balance(userId).balance());
+        assertEquals(1, achievements.snapshot(userId).claimedCount());
     }
 }

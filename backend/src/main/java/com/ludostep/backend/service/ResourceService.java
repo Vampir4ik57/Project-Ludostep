@@ -142,8 +142,18 @@ public class ResourceService {
      */
     @Transactional
     public Balance grantTaskReward(long userId, long amount) {
+        return grantClaimReward(userId, amount);
+    }
+
+    // Called only inside the transaction that records the unique achievement claim.
+    @Transactional
+    public Balance grantAchievementReward(long userId, long amount) {
+        return grantClaimReward(userId, amount);
+    }
+
+    private Balance grantClaimReward(long userId, long amount) {
         if (userId <= 0 || amount <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid task reward");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid claim reward");
         }
         lockBalance(userId);
         jdbc.update("""

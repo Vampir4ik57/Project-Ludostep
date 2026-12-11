@@ -1,0 +1,445 @@
+diff --git a/backend/src/main/java/com/ludostep/backend/controller/AchievementController.java b/backend/src/main/java/com/ludostep/backend/controller/AchievementController.java
+new file mode 100644
+index 0000000..ff5d2a0
+--- /dev/null
++++ b/backend/src/main/java/com/ludostep/backend/controller/AchievementController.java
+@@ -0,0 +1,37 @@
++package com.ludostep.backend.controller;
++
++import com.ludostep.backend.service.AchievementService;
++import org.springframework.http.HttpStatus;
++import org.springframework.security.core.Authentication;
++import org.springframework.web.bind.annotation.*;
++import org.springframework.web.server.ResponseStatusException;
++
++@RestController
++@RequestMapping("/api/users/{userId}/achievements")
++public class AchievementController {
++    private final AchievementService achievements;
++
++    public AchievementController(AchievementService achievements) {
++        this.achievements = achievements;
++    }
++
++    @GetMapping
++    public AchievementService.Snapshot snapshot(@PathVariable("userId") long userId, Authentication auth) {
++        checkOwner(userId, auth);
++        return achievements.snapshot(userId);
++    }
++
++    @PostMapping("/{achievementId}/claim")
++    public AchievementService.ClaimResult claim(@PathVariable("userId") long userId,
++            @PathVariable("achievementId") long achievementId, Authentication auth) {
++        checkOwner(userId, auth);
++        return achievements.claim(userId, achievementId);
++    }
++
++    private void checkOwner(long userId, Authentication auth) {
++        if (auth == null || !auth.isAuthenticated() || userId <= 0
++                || !Long.toString(userId).equals(auth.getName())) {
++            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied");
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/ludostep/backend/service/AchievementService.java b/backend/src/main/java/com/ludostep/backend/service/AchievementService.java
+new file mode 100644
+index 0000000..5a01bd7
+--- /dev/null
++++ b/backend/src/main/java/com/ludostep/backend/service/AchievementService.java
+@@ -0,0 +1,130 @@
++package com.ludostep.backend.service;
++
++import java.time.OffsetDateTime;
++import java.util.List;
++import org.springframework.http.HttpStatus;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Isolation;
++import org.springframework.transaction.annotation.Transactional;
++import org.springframework.web.server.ResponseStatusException;
++
++@Service
++public class AchievementService {
++    private final JdbcTemplate jdbc;
++    private final ResourceService resources;
++
++    public AchievementService(JdbcTemplate jdbc, ResourceService resources) {
++        this.jdbc = jdbc;
++        this.resources = resources;
++    }
++
++    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
++    public Snapshot snapshot(long userId) {
++        return readSnapshot(userId);
++    }
++
++    // All counters are derived from authoritative rows, never from client input.
++    private Snapshot readSnapshot(long userId) {
++        var counters = jdbc.query("""
++                SELECT
++                    (SELECT COALESCE(SUM(step_count), 0) FROM daily_steps WHERE user_id=u.id) AS steps,
++                    COALESCE(s.longest_streak, 0) AS streak,
++                    (SELECT COUNT(*) FROM task_reward_claims WHERE user_id=u.id) AS tasks,
++                    (SELECT COUNT(*) FROM task_reward_claims WHERE user_id=u.id AND task_code='daily_goal') AS daily_goal,
++                    (SELECT COUNT(*) FROM task_reward_claims WHERE user_id=u.id AND task_code='walking_time') AS walking_time,
++                    (SELECT COUNT(*) FROM task_reward_claims WHERE user_id=u.id AND task_code='short_route') AS short_route,
++                    (SELECT COUNT(*) FROM wheel_spins WHERE user_id=u.id AND spin_status='completed') AS wheel_spins,
++                    (SELECT COUNT(*) FROM user_routes ur JOIN routes r ON r.id=ur.route_id
++                        WHERE ur.user_id=u.id AND ur.status='completed' AND r.route_type='main') AS main_routes
++                FROM users u LEFT JOIN user_streaks s ON s.user_id=u.id WHERE u.id=?
++                """, (rs, row) -> new Counters(
++                new Progress(rs.getLong("steps"), rs.getLong("streak"), rs.getLong("tasks"),
++                        rs.getLong("wheel_spins"), rs.getLong("main_routes")),
++                new DailyTasks(rs.getLong("daily_goal"), rs.getLong("walking_time"), rs.getLong("short_route"))), userId);
++        if (counters.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND");
++        Counters counter = counters.getFirst();
++        List<Achievement> entries = jdbc.query("""
++                SELECT a.id, a.code, a.name, a.description, a.icon_url, a.achievement_type,
++                       a.tier, a.target_value, r.resource_amount, ua.reward_claimed_at,
++                       ua.claimed_resource_amount
++                FROM achievements a JOIN reward_catalog r ON r.id=a.reward_id
++                LEFT JOIN user_achievements ua ON ua.achievement_id=a.id AND ua.user_id=?
++                WHERE a.is_active AND a.code IS NOT NULL AND r.reward_type='resource'
++                ORDER BY CASE a.achievement_type WHEN 'STEPS' THEN 1 WHEN 'STREAK' THEN 2
++                    WHEN 'TASKS' THEN 3 WHEN 'WHEEL_SPINS' THEN 4 WHEN 'MAIN_QUESTS' THEN 5 ELSE 6 END,
++                    a.target_value, a.id
++                """, (rs, row) -> {
++            String category = rs.getString("achievement_type");
++            long current = counter.progress().forCategory(category);
++            long target = rs.getBigDecimal("target_value").longValueExact();
++            OffsetDateTime claimed = rs.getObject("reward_claimed_at", OffsetDateTime.class);
++            Long paid = rs.getObject("claimed_resource_amount", Long.class);
++            long amount = paid == null ? rs.getLong("resource_amount") : paid;
++            String status = claimed != null ? "CLAIMED" : current >= target ? "AVAILABLE" : "LOCKED";
++            return new Achievement(rs.getLong("id"), rs.getString("code"), rs.getString("name"),
++                    rs.getString("description"), rs.getString("icon_url"), category, rs.getString("tier"),
++                    target, current, amount, status, claimed);
++        }, userId);
++        int claimedCount = (int) entries.stream().filter(a -> "CLAIMED".equals(a.status())).count();
++        return new Snapshot(counter.progress().streak(), counter.dailyTasks(), claimedCount,
++                entries.size(), counter.progress(), List.copyOf(entries));
++    }
++
++    @Transactional
++    public ClaimResult claim(long userId, long achievementId) {
++        if (achievementId <= 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_ACHIEVEMENT_ID");
++        // Same lock order as step sync, task claims, streaks and wheel. A concurrent
++        // claim waits here and reads the committed claim before deciding to pay.
++        resources.lockBalance(userId);
++        Achievement entry = readSnapshot(userId).achievements().stream()
++                .filter(a -> a.id() == achievementId).findFirst()
++                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ACHIEVEMENT_NOT_FOUND"));
++        boolean replayed = "CLAIMED".equals(entry.status());
++        if (!replayed) {
++            if (!"AVAILABLE".equals(entry.status())) {
++                throw new ResponseStatusException(HttpStatus.CONFLICT, "ACHIEVEMENT_LOCKED");
++            }
++            // The unique user/achievement row is the idempotency boundary.
++            int changed = jdbc.update("""
++                    INSERT INTO user_achievements(user_id, achievement_id, current_value,
++                        unlocked_at, reward_claimed_at, claimed_resource_amount)
++                    VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
++                    ON CONFLICT (user_id, achievement_id) DO UPDATE SET
++                        current_value=EXCLUDED.current_value,
++                        unlocked_at=COALESCE(user_achievements.unlocked_at, EXCLUDED.unlocked_at),
++                        reward_claimed_at=EXCLUDED.reward_claimed_at,
++                        claimed_resource_amount=EXCLUDED.claimed_resource_amount
++                    WHERE user_achievements.reward_claimed_at IS NULL
++                    """, userId, achievementId, entry.currentValue(), entry.rewardAmount());
++            if (changed != 1) throw new IllegalStateException("Achievement claim was concurrently modified");
++            resources.grantAchievementReward(userId, entry.rewardAmount());
++        }
++        Snapshot snapshot = readSnapshot(userId);
++        Achievement claimed = snapshot.achievements().stream().filter(a -> a.id() == achievementId)
++                .findFirst().orElseThrow();
++        return new ClaimResult(claimed, replayed, snapshot, resources.snapshot(userId));
++    }
++
++    private record Counters(Progress progress, DailyTasks dailyTasks) {}
++    public record DailyTasks(long dailyGoal, long walkingTime, long shortRoute) {}
++    public record Progress(long steps, long streak, long tasks, long wheelSpins, long mainQuests) {
++        long forCategory(String category) {
++            return switch (category) {
++                case "STEPS" -> steps;
++                case "STREAK" -> streak;
++                case "TASKS" -> tasks;
++                case "WHEEL_SPINS" -> wheelSpins;
++                case "MAIN_QUESTS" -> mainQuests;
++                default -> throw new IllegalStateException("Unknown achievement category: " + category);
++            };
++        }
++    }
++    public record Achievement(long id, String code, String name, String description, String iconUrl,
++            String category, String tier, long targetValue, long currentValue, long rewardAmount,
++            String status, OffsetDateTime rewardClaimedAt) {}
++    public record Snapshot(long longestStreak, DailyTasks dailyTasks, int claimedCount, int totalCount,
++            Progress progress, List<Achievement> achievements) {}
++    public record ClaimResult(Achievement achievement, boolean replayed, Snapshot snapshot,
++            ResourceService.Snapshot resourceSnapshot) {}
++}
+diff --git a/backend/src/main/java/com/ludostep/backend/service/ResourceService.java b/backend/src/main/java/com/ludostep/backend/service/ResourceService.java
+index 8af2538..3c1a5d7 100644
+--- a/backend/src/main/java/com/ludostep/backend/service/ResourceService.java
++++ b/backend/src/main/java/com/ludostep/backend/service/ResourceService.java
+@@ -142,8 +142,18 @@ public class ResourceService {
+      */
+     @Transactional
+     public Balance grantTaskReward(long userId, long amount) {
++        return grantClaimReward(userId, amount);
++    }
++
++    // Called only inside the transaction that records the unique achievement claim.
++    @Transactional
++    public Balance grantAchievementReward(long userId, long amount) {
++        return grantClaimReward(userId, amount);
++    }
++
++    private Balance grantClaimReward(long userId, long amount) {
+         if (userId <= 0 || amount <= 0) {
+-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid task reward");
++            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid claim reward");
+         }
+         lockBalance(userId);
+         jdbc.update("""
+diff --git a/backend/src/test/java/com/ludostep/backend/integration/AchievementIntegrationTest.java b/backend/src/test/java/com/ludostep/backend/integration/AchievementIntegrationTest.java
+new file mode 100644
+index 0000000..68dbc81
+--- /dev/null
++++ b/backend/src/test/java/com/ludostep/backend/integration/AchievementIntegrationTest.java
+@@ -0,0 +1,137 @@
++package com.ludostep.backend.integration;
++
++import com.ludostep.backend.entity.User;
++import com.ludostep.backend.repository.UserRepository;
++import com.ludostep.backend.service.AchievementService;
++import com.ludostep.backend.service.ResourceService;
++import com.ludostep.backend.service.DailyStepsService;
++import com.ludostep.backend.service.WheelService;
++import java.time.LocalDate;
++import java.util.UUID;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.test.context.ActiveProfiles;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.transaction.annotation.Transactional;
++import static org.junit.jupiter.api.Assertions.*;
++import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.*;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
++
++@SpringBootTest
++@AutoConfigureMockMvc
++@ActiveProfiles("test")
++@Transactional
++class AchievementIntegrationTest {
++    @Autowired UserRepository users;
++    @Autowired AchievementService achievements;
++    @Autowired ResourceService resources;
++    @Autowired DailyStepsService steps;
++    @Autowired WheelService wheel;
++    @Autowired JdbcTemplate jdbc;
++    @Autowired MockMvc mvc;
++    private long userId;
++    private static final LocalDate DATE = LocalDate.of(2025, 1, 1);
++
++    private long account() {
++        User user = new User();
++        user.setDisplayName("Achievement test");
++        user.setEmail(UUID.randomUUID() + "@example.com");
++        user.setPasswordHash("test-hash");
++        return users.saveAndFlush(user).getId();
++    }
++    @BeforeEach void setup() { userId = account(); }
++    private AchievementService.Achievement entry(String code) {
++        return achievements.snapshot(userId).achievements().stream()
++                .filter(a -> a.code().equals(code)).findFirst().orElseThrow();
++    }
++
++    @Test void catalogAndInitialState() {
++        var snapshot = achievements.snapshot(userId);
++        assertEquals(15, snapshot.totalCount());
++        assertEquals(0, snapshot.claimedCount());
++        assertEquals(9400, snapshot.achievements().stream().mapToLong(AchievementService.Achievement::rewardAmount).sum());
++        assertTrue(snapshot.achievements().stream().allMatch(a -> "LOCKED".equals(a.status())));
++        assertEquals(3, snapshot.achievements().stream().filter(a -> "MAIN_QUESTS".equals(a.category())
++                && "GOLD".equals(a.tier()) && a.rewardAmount() == 1000).count());
++    }
++
++    @Test void historicalStepsThresholdAndIdempotentClaim() {
++        steps.sync(userId, DATE, 99999);
++        assertEquals("LOCKED", entry("STEPS_100K").status());
++        steps.sync(userId, DATE.plusDays(1), 1);
++        steps.sync(userId, DATE, 99999);
++        assertEquals(100000, achievements.snapshot(userId).progress().steps());
++        var available = entry("STEPS_100K");
++        assertEquals("AVAILABLE", available.status());
++        long before = resources.balance(userId).balance();
++        var first = achievements.claim(userId, available.id());
++        assertFalse(first.replayed());
++        assertEquals(before + 100, first.resourceSnapshot().balance());
++        assertEquals(1, first.snapshot().claimedCount());
++        // Rebalancing after payout must not change the recorded reward.
++        jdbc.update("UPDATE reward_catalog SET resource_amount=200 WHERE id=(SELECT reward_id FROM achievements WHERE id=?)", available.id());
++        var replay = achievements.claim(userId, available.id());
++        assertTrue(replay.replayed());
++        assertEquals(100, replay.achievement().rewardAmount());
++        assertEquals(before + 100, replay.resourceSnapshot().balance());
++        assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM user_achievements WHERE user_id=? AND reward_claimed_at IS NOT NULL", Long.class, userId));
++        assertEquals(0, achievements.snapshot(account()).claimedCount());
++    }
++
++    @Test void streakAndTaskCountersUseConfirmedHistory() {
++        jdbc.update("INSERT INTO user_streaks(user_id,current_streak,longest_streak,last_processed_date) VALUES (?,0,35,?)", userId, DATE);
++        assertEquals(35, achievements.snapshot(userId).longestStreak());
++        assertEquals("AVAILABLE", entry("STREAK_30").status());
++        assertEquals("LOCKED", entry("STREAK_100").status());
++        for (String code : new String[]{"daily_goal", "walking_time", "short_route", "consistency"}) {
++            jdbc.update("INSERT INTO task_reward_claims(user_id,task_code,period_start,reward_type,resource_amount) VALUES (?,?,?,'resource',1)", userId, code, DATE);
++        }
++        var snapshot = achievements.snapshot(userId);
++        assertEquals(4, snapshot.progress().tasks());
++        assertEquals(new AchievementService.DailyTasks(1,1,1), snapshot.dailyTasks());
++    }
++
++    @Test void onlyCompletedMainRoutesCountAndAllAreGold() {
++        for (String type : new String[]{"main", "main", "secondary"}) {
++            long route = jdbc.queryForObject("INSERT INTO routes(name,route_type,total_distance) VALUES ('Test',?,1) RETURNING id", Long.class, type);
++            jdbc.update("INSERT INTO user_routes(user_id,route_id,status) VALUES (?,?,'completed')", userId, route);
++        }
++        long incomplete = jdbc.queryForObject("INSERT INTO routes(name,route_type,total_distance) VALUES ('Test','main',1) RETURNING id", Long.class);
++        jdbc.update("INSERT INTO user_routes(user_id,route_id,status) VALUES (?,?,'in_progress')", userId, incomplete);
++        assertEquals(2, achievements.snapshot(userId).progress().mainQuests());
++        assertEquals("AVAILABLE", entry("MAIN_ROUTE_1").status());
++        assertEquals("AVAILABLE", entry("MAIN_ROUTE_2").status());
++        assertEquals("LOCKED", entry("MAIN_ROUTE_3").status());
++        assertEquals(1000, achievements.claim(userId, entry("MAIN_ROUTE_2").id()).achievement().rewardAmount());
++    }
++
++    @Test void compensatedSpinAndReplayCountOnce() {
++        long cost = wheel.info(userId).spinCost();
++        resources.grantWheelReward(userId, cost, UUID.randomUUID());
++        jdbc.update("UPDATE wheel_prize_categories SET weight=CASE WHEN code='route' THEN 100 ELSE 0 END");
++        UUID op = UUID.randomUUID();
++        wheel.spin(userId, op);
++        wheel.completedSpin(userId, op);
++        wheel.spin(userId, op);
++        jdbc.update("INSERT INTO wheel_spins(user_id,wheel_id,cost_paid,spin_status) SELECT ?,id,0,'failed' FROM wheels WHERE code='ADVENTURE'", userId);
++        assertEquals(1, achievements.snapshot(userId).progress().wheelSpins());
++    }
++
++    @Test void apiRequiresOwnerAndCsrfAndRejectsLockedClaim() throws Exception {
++        String path = "/api/users/" + userId + "/achievements";
++        String claim = path + "/" + entry("STEPS_100K").id() + "/claim";
++        mvc.perform(get(path)).andExpect(status().isUnauthorized());
++        mvc.perform(get(path).with(user(Long.toString(account())))).andExpect(status().isForbidden());
++        mvc.perform(get(path).with(user(Long.toString(userId))))
++                .andExpect(status().isOk()).andExpect(jsonPath("$.totalCount").value(15));
++        mvc.perform(post(claim).with(user(Long.toString(userId)))).andExpect(status().isForbidden());
++        mvc.perform(post(claim).with(user(Long.toString(account()))).with(csrf())).andExpect(status().isForbidden());
++        mvc.perform(post(claim).with(user(Long.toString(userId))).with(csrf())).andExpect(status().isConflict());
++        assertEquals(0, resources.balance(userId).balance());
++    }
++}
+diff --git a/backend/src/test/java/com/ludostep/backend/integration/ResourceConcurrencyIntegrationTest.java b/backend/src/test/java/com/ludostep/backend/integration/ResourceConcurrencyIntegrationTest.java
+index d0c399d..905dc4b 100644
+--- a/backend/src/test/java/com/ludostep/backend/integration/ResourceConcurrencyIntegrationTest.java
++++ b/backend/src/test/java/com/ludostep/backend/integration/ResourceConcurrencyIntegrationTest.java
+@@ -29,6 +29,7 @@ class ResourceConcurrencyIntegrationTest {
+     @Autowired UserRepository users;
+     @Autowired DailyStepsService steps;
+     @Autowired ResourceService resources;
++    @Autowired com.ludostep.backend.service.AchievementService achievements;
+     @Autowired BonusService bonuses;
+     @Autowired JdbcTemplate jdbc;
+     private long userId;
+@@ -160,4 +161,14 @@ class ResourceConcurrencyIntegrationTest {
+         assertEquals(1, jdbc.queryForObject("SELECT quantity FROM user_bonuses WHERE user_id=? AND bonuses_id=?",
+                 Integer.class, userId, bonus));
+     }
++    @Test void simultaneousAchievementClaimsPayOnce() throws Exception {
++        steps.sync(userId, DATE, 100000);
++        long before = resources.balance(userId).balance();
++        long id = achievements.snapshot(userId).achievements().stream()
++                .filter(a -> a.code().equals("STEPS_100K")).findFirst().orElseThrow().id();
++        var result = parallel(() -> achievements.claim(userId, id), () -> achievements.claim(userId, id));
++        assertNotEquals(result.first().replayed(), result.second().replayed());
++        assertEquals(before + 100, resources.balance(userId).balance());
++        assertEquals(1, achievements.snapshot(userId).claimedCount());
++    }
+ }
+diff --git a/database/checks/check_achievements.sql b/database/checks/check_achievements.sql
+new file mode 100644
+index 0000000..2d63520
+--- /dev/null
++++ b/database/checks/check_achievements.sql
+@@ -0,0 +1,11 @@
++\encoding UTF8
++-- Expected: 15 achievements, 9400 OO, 3 gold main-route achievements.
++SELECT COUNT(*) AS achievement_count, SUM(r.resource_amount) AS total_reward,
++       COUNT(*) FILTER (WHERE a.achievement_type='MAIN_QUESTS' AND a.tier='GOLD'
++                        AND r.resource_amount=1000) AS gold_main_routes
++FROM achievements a JOIN reward_catalog r ON r.id=a.reward_id
++WHERE a.code IS NOT NULL AND a.is_active AND r.reward_type='resource';
++SELECT a.code, a.achievement_type, a.tier, a.target_value, r.resource_amount
++FROM achievements a JOIN reward_catalog r ON r.id=a.reward_id
++WHERE a.code IS NOT NULL AND a.is_active
++ORDER BY a.achievement_type, a.target_value;
+diff --git a/database/migrations/V13__achievements.sql b/database/migrations/V13__achievements.sql
+new file mode 100644
+index 0000000..6addc82
+--- /dev/null
++++ b/database/migrations/V13__achievements.sql
+@@ -0,0 +1,49 @@
++\encoding UTF8
++BEGIN;
++
++-- Keep legacy rows and IDs. Only the coded catalog is exposed by the new API.
++ALTER TABLE achievements ADD COLUMN IF NOT EXISTS code VARCHAR(64);
++ALTER TABLE achievements ADD COLUMN IF NOT EXISTS tier VARCHAR(16)
++    CHECK (tier IN ('BRONZE', 'SILVER', 'GOLD'));
++CREATE UNIQUE INDEX IF NOT EXISTS uq_achievements_code ON achievements(code);
++-- Persist the actual payout for idempotent replies even after reward balancing.
++ALTER TABLE user_achievements ADD COLUMN IF NOT EXISTS claimed_resource_amount BIGINT
++    CHECK (claimed_resource_amount > 0);
++
++DO $$
++DECLARE
++    entry RECORD;
++    new_reward_id BIGINT;
++BEGIN
++    FOR entry IN SELECT * FROM (VALUES
++        ('STEPS_100K', 'STEPS', 'BRONZE', 100000, 100, '100 тысяч шагов', 'steps_bronze'),
++        ('STEPS_1M', 'STEPS', 'SILVER', 1000000, 500, '1 миллион шагов', 'steps_silver'),
++        ('STEPS_10M', 'STEPS', 'GOLD', 10000000, 1000, '10 миллионов шагов', 'steps_gold'),
++        ('STREAK_7', 'STREAK', 'BRONZE', 7, 100, 'Серия 7 дней', 'streak_bronze'),
++        ('STREAK_30', 'STREAK', 'SILVER', 30, 500, 'Серия 30 дней', 'streak_silver'),
++        ('STREAK_100', 'STREAK', 'GOLD', 100, 1000, 'Серия 100 дней', 'streak_gold'),
++        ('TASKS_10', 'TASKS', 'BRONZE', 10, 100, '10 выполненных заданий', 'tasks_bronze'),
++        ('TASKS_50', 'TASKS', 'SILVER', 50, 500, '50 выполненных заданий', 'tasks_silver'),
++        ('TASKS_100', 'TASKS', 'GOLD', 100, 1000, '100 выполненных заданий', 'tasks_gold'),
++        ('WHEEL_10', 'WHEEL_SPINS', 'BRONZE', 10, 100, '10 вращений колеса', 'wheel_bronze'),
++        ('WHEEL_50', 'WHEEL_SPINS', 'SILVER', 50, 500, '50 вращений колеса', 'wheel_silver'),
++        ('WHEEL_100', 'WHEEL_SPINS', 'GOLD', 100, 1000, '100 вращений колеса', 'wheel_gold'),
++        ('MAIN_ROUTE_1', 'MAIN_QUESTS', 'GOLD', 1, 1000, '1 основной маршрут', 'main_route_gold'),
++        ('MAIN_ROUTE_2', 'MAIN_QUESTS', 'GOLD', 2, 1000, '2 основных маршрута', 'main_route_gold'),
++        ('MAIN_ROUTE_3', 'MAIN_QUESTS', 'GOLD', 3, 1000, '3 основных маршрута', 'main_route_gold')
++    ) AS seed(code, category, tier, target, amount, title, icon)
++    LOOP
++        -- Re-running V13 must not duplicate rewards or reset later balancing.
++        IF NOT EXISTS (SELECT 1 FROM achievements a WHERE a.code = entry.code) THEN
++            INSERT INTO reward_catalog(name, reward_type, resource_amount)
++            VALUES ('Достижение: ' || entry.title, 'resource', entry.amount)
++            RETURNING id INTO new_reward_id;
++            INSERT INTO achievements(code, name, description, icon_url,
++                achievement_type, tier, target_value, reward_id, is_active)
++            VALUES (entry.code, entry.title, entry.title,
++                'assets/achievements/' || entry.icon || '.png', entry.category,
++                entry.tier, entry.target, new_reward_id, TRUE);
++        END IF;
++    END LOOP;
++END $$;
++COMMIT;
