@@ -19,7 +19,8 @@ BEGIN;
 -- Пользователи приложения и данные для авторизации
 CREATE TABLE users (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    display_name VARCHAR(50) NOT NULL,
+    username VARCHAR(50) NOT NULL UNIQUE,
+    display_name VARCHAR(50),
     avatar_storage_key VARCHAR(255),
     password_hash TEXT NOT NULL,
     birth_date DATE,
@@ -31,6 +32,8 @@ CREATE TABLE users (
        DEFAULT CURRENT_TIMESTAMP,
     date_last_login TIMESTAMPTZ
 );
+
+CREATE UNIQUE INDEX ux_users_username_ci ON users (LOWER(username));
 
 -- Баланс ресурсов пользователя и статистика их получения и расходования
 CREATE TABLE resources (

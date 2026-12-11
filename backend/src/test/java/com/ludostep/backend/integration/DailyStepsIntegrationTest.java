@@ -32,6 +32,7 @@ class DailyStepsIntegrationTest {
     private long createUser() {
         String name = "steps-" + UUID.randomUUID();
         User u = new User();
+        u.setUsername(name.toLowerCase(java.util.Locale.ROOT));
         u.setDisplayName(name);
         u.setEmail(name + "@example.com");
         u.setPasswordHash("test-hash");
@@ -75,15 +76,15 @@ class DailyStepsIntegrationTest {
     private record Account(long id, MockHttpSession session) {}
 
     private Account registerAndLogin() throws Exception {
-        String displayName = "Same player";
-        String email = "steps-" + UUID.randomUUID() + "@example.com";
+        String username = "steps-" + UUID.randomUUID().toString().replace("-", "");
+        String email = username + "@example.com";
         mvc.perform(post("/api/users").with(csrf()).contentType("application/json")
                 .content("""
-                        {"displayName":"%s","email":"%s","password":"password123"}
-                        """.formatted(displayName, email)))
+                        {"username":"%s","email":"%s","password":"password123"}
+                        """.formatted(username, email)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.username").doesNotExist())
-                .andExpect(jsonPath("$.displayName").value(displayName));
+                .andExpect(jsonPath("$.username").value(username))
+                .andExpect(jsonPath("$.displayName").value(org.hamcrest.Matchers.nullValue()));
         long id = users.findByEmail(email).orElseThrow().getId();
         var session = (MockHttpSession) mvc.perform(post("/api/users/login").with(csrf())
                 .contentType("application/json")

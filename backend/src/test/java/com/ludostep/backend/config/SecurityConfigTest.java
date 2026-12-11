@@ -53,7 +53,7 @@ class SecurityConfigTest {
 
     @Test void registrationRequiresCsrfEvenThoughEndpointIsPublic() throws Exception {
         mockMvc.perform(post("/api/users").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"displayName\":\"alice\",\"email\":\"alice@example.com\",\"password\":\"password123\"}"))
+                .content("{\"username\":\"alice\",\"email\":\"alice@example.com\",\"password\":\"password123\"}"))
                 .andExpect(status().isForbidden());
         verifyNoInteractions(userService);
     }

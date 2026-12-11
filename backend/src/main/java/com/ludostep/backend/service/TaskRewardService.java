@@ -4,6 +4,7 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -54,15 +55,131 @@ public class TaskRewardService {
                 rs.getObject("period_start", LocalDate.class)), userId, fromDate);
     }
 
+    /** Saves the goal for the current game day for later server-side evaluation. */
+    @Transactional
+    public void saveDailyGoal(long userId, int dailyGoal) {
+        validateDailyGoal(userId, dailyGoal);
+        LocalDate today = LocalDate.now(gameZone);
+        jdbc.update("""
+                INSERT INTO task_daily_goals(user_id, goal_date, daily_goal)
+                VALUES (?, ?, ?)
+                ON CONFLICT (user_id, goal_date) DO UPDATE
+                SET daily_goal=EXCLUDED.daily_goal, updated_at=CURRENT_TIMESTAMP
+                """, userId, today, dailyGoal);
+    }
+
     /**
-     * Validates progress against server-synchronized daily_steps and grants the
-     * reward in the same transaction as the unique claim record.
-     *
-     * Economy lock order is preserved: resources balance first, then step data,
-     * followed by the task claim and the reward mutation.
+     * Manual claim. A player can claim only a task belonging to the active day
+     * or active week, preserving the existing UI behaviour.
      */
     @Transactional
     public ClaimResult claim(long userId, String taskCode, LocalDate periodStart, int dailyGoal) {
+        return claimInternal(userId, taskCode, periodStart, dailyGoal, false);
+    }
+
+    /**
+     * Automatically collects completed tasks from periods that have expired.
+     * The unique task/user/period key remains the final idempotency boundary.
+     */
+    @Transactional
+    public List<AutoCollectedTask> collectExpired(long userId, int fallbackDailyGoal) {
+        validateDailyGoal(userId, fallbackDailyGoal);
+
+        LocalDate today = LocalDate.now(gameZone);
+        LocalDate currentWeekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        AutoCollectionConfig config = autoCollectionConfig(today, currentWeekStart);
+        List<AutoCollectedTask> collected = new ArrayList<>();
+
+        List<LocalDate> expiredDays = jdbc.query("""
+                SELECT DISTINCT step_date
+                FROM daily_steps
+                WHERE user_id=? AND step_date>=? AND step_date<?
+                ORDER BY step_date
+                """, (rs, row) -> rs.getObject(1, LocalDate.class),
+                userId, config.dailyEnabledFrom(), today);
+
+        for (LocalDate day : expiredDays) {
+            int goal = dailyGoalForDate(userId, day, fallbackDailyGoal);
+            collectIfComplete(collected, userId, "daily_goal", day, goal);
+            collectIfComplete(collected, userId, "walking_time", day, goal);
+            collectIfComplete(collected, userId, "short_route", day, goal);
+        }
+
+        List<LocalDate> expiredWeeks = jdbc.query("""
+                SELECT DISTINCT date_trunc('week', step_date)::date
+                FROM daily_steps
+                WHERE user_id=? AND step_date>=? AND step_date<?
+                ORDER BY 1
+                """, (rs, row) -> rs.getObject(1, LocalDate.class),
+                userId, config.weeklyEnabledFrom(), currentWeekStart);
+
+        for (LocalDate weekStart : expiredWeeks) {
+            collectIfComplete(collected, userId, "researcher", weekStart, fallbackDailyGoal);
+            collectIfComplete(collected, userId, "consistency", weekStart, fallbackDailyGoal);
+        }
+
+        return List.copyOf(collected);
+    }
+
+    @Transactional(readOnly = true)
+    public List<AutoCollectedTask> pendingAutoCollections(long userId) {
+        if (userId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid user");
+        }
+        return jdbc.query("""
+                SELECT c.task_code, c.period_start, c.reward_type,
+                       c.resource_amount, b.code AS bonus_code
+                FROM task_reward_claims c
+                LEFT JOIN bonuses b ON b.id=c.bonus_id
+                WHERE c.user_id=?
+                  AND c.claim_source='automatic'
+                  AND c.notification_seen_at IS NULL
+                ORDER BY c.period_start, c.task_code
+                """, (rs, row) -> new AutoCollectedTask(
+                rs.getString("task_code"),
+                rs.getObject("period_start", LocalDate.class),
+                rs.getString("reward_type"),
+                rs.getObject("resource_amount", Long.class),
+                rs.getString("bonus_code")), userId);
+    }
+
+    @Transactional
+    public void acknowledgeAutoCollections(long userId) {
+        if (userId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid user");
+        }
+        jdbc.update("""
+                UPDATE task_reward_claims
+                SET notification_seen_at=CURRENT_TIMESTAMP
+                WHERE user_id=? AND claim_source='automatic'
+                  AND notification_seen_at IS NULL
+                """, userId);
+    }
+
+    private void collectIfComplete(
+            List<AutoCollectedTask> collected,
+            long userId,
+            String taskCode,
+            LocalDate periodStart,
+            int dailyGoal) {
+        ClaimResult result = claimInternal(userId, taskCode, periodStart, dailyGoal, true);
+        if (result != null && !result.alreadyClaimed()) {
+            collected.add(new AutoCollectedTask(
+                    result.taskCode(), result.periodStart(), result.rewardType(),
+                    result.resourceAmount(), result.bonusCode()));
+        }
+    }
+
+    /**
+     * Core claim transaction shared by manual and automatic flows.
+     * Lock order remains balance -> synchronized step data -> claim row -> reward.
+     */
+    private ClaimResult claimInternal(
+            long userId,
+            String taskCode,
+            LocalDate periodStart,
+            int dailyGoal,
+            boolean automatic) {
         if (userId <= 0 || taskCode == null || periodStart == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid task claim");
         }
@@ -71,12 +188,11 @@ public class TaskRewardService {
             case "researcher", "consistency" -> false;
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown task");
         };
+        validateDailyGoal(userId, dailyGoal);
 
-        // Serialize claims and step-sync writers for this account.
+        // Serialize claims with step-sync writers and other economy operations.
         resources.lockBalance(userId);
 
-        // A retry after a lost response must not be rejected just because the
-        // game day has since changed.
         var previous = jdbc.query("""
                 SELECT c.task_code, c.period_start, c.reward_type, c.resource_amount,
                        c.bonus_id, b.code AS bonus_code
@@ -92,58 +208,65 @@ public class TaskRewardService {
                 rs.getObject("bonus_id", Long.class),
                 rs.getString("bonus_code")), userId, taskCode, periodStart);
         if (!previous.isEmpty()) {
-            return result(previous.getFirst(), true);
+            return automatic ? null : result(previous.getFirst(), true);
         }
 
         LocalDate today = LocalDate.now(gameZone);
-        LocalDate expectedPeriod = dailyTask
-                ? today
-                : today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-        if (!periodStart.equals(expectedPeriod)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "TASK_PERIOD_EXPIRED");
-        }
-        if (dailyGoal < 5_000 || dailyGoal > 15_000 || dailyGoal % 500 != 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid daily goal");
+        LocalDate currentWeekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        if (automatic) {
+            boolean expired = dailyTask
+                    ? periodStart.isBefore(today)
+                    : periodStart.isBefore(currentWeekStart)
+                            && periodStart.plusDays(6).isBefore(today);
+            if (!expired) return null;
+        } else {
+            LocalDate expectedPeriod = dailyTask ? today : currentWeekStart;
+            if (!periodStart.equals(expectedPeriod)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "TASK_PERIOD_EXPIRED");
+            }
         }
 
         RewardSpec reward;
         if (dailyTask) {
-            int steps = stepsOn(userId, today);
+            int steps = stepsOn(userId, periodStart);
             reward = switch (taskCode) {
                 case "daily_goal" -> {
-                    requireComplete(steps >= dailyGoal);
+                    if (!isCompleteOrSkip(steps >= dailyGoal, automatic)) yield null;
                     yield RewardSpec.resources(5);
                 }
                 case "walking_time" -> {
                     // Mirrors the mobile estimate: round(steps / 91) >= 20.
-                    requireComplete(Math.round(steps / (double) STEPS_PER_ACTIVE_MINUTE)
-                            >= ACTIVE_MINUTES_GOAL);
+                    if (!isCompleteOrSkip(Math.round(steps / (double) STEPS_PER_ACTIVE_MINUTE)
+                            >= ACTIVE_MINUTES_GOAL, automatic)) yield null;
                     yield RewardSpec.bonus("MULTIPLIER_15_1D");
                 }
                 case "short_route" -> {
-                    requireComplete(steps >= stepsPerKilometer);
+                    if (!isCompleteOrSkip(steps >= stepsPerKilometer, automatic)) yield null;
                     yield RewardSpec.resources(8);
                 }
                 default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown task");
             };
         } else {
             LocalDate weekEnd = periodStart.plusDays(6);
-            LocalDate throughDate = today.isBefore(weekEnd) ? today : weekEnd;
+            LocalDate throughDate = automatic || today.isAfter(weekEnd) ? weekEnd : today;
             reward = switch (taskCode) {
                 case "researcher" -> {
                     long totalSteps = weeklySteps(userId, periodStart, throughDate);
-                    requireComplete(totalSteps >= (long) stepsPerKilometer * 25);
+                    if (!isCompleteOrSkip(totalSteps >= (long) stepsPerKilometer * 25, automatic)) yield null;
                     yield RewardSpec.bonus("STREAK_FREEZE");
                 }
                 case "consistency" -> {
-                    int completedDays = completedGoalDays(
-                            userId, periodStart, throughDate, dailyGoal);
-                    requireComplete(completedDays >= 4);
+                    int completedDays = automatic
+                            ? completedGoalDaysUsingSavedGoals(userId, periodStart, throughDate, dailyGoal)
+                            : completedGoalDays(userId, periodStart, throughDate, dailyGoal);
+                    if (!isCompleteOrSkip(completedDays >= 4, automatic)) yield null;
                     yield RewardSpec.resources(30);
                 }
                 default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown task");
             };
         }
+
+        if (reward == null) return null;
 
         Long bonusId = null;
         if (reward.bonusCode() != null) {
@@ -160,11 +283,12 @@ public class TaskRewardService {
 
         jdbc.update("""
                 INSERT INTO task_reward_claims(
-                    user_id, task_code, period_start, reward_type, resource_amount, bonus_id
+                    user_id, task_code, period_start, reward_type, resource_amount,
+                    bonus_id, claim_source
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, userId, taskCode, periodStart, reward.type(),
-                reward.resourceAmount(), bonusId);
+                reward.resourceAmount(), bonusId, automatic ? "automatic" : "manual");
 
         if ("resource".equals(reward.type())) {
             resources.grantTaskReward(userId, reward.resourceAmount());
@@ -176,6 +300,27 @@ public class TaskRewardService {
                 userId, taskCode, periodStart, reward.type(), reward.resourceAmount(),
                 bonusId, reward.bonusCode());
         return result(claimed, false);
+    }
+
+    private AutoCollectionConfig autoCollectionConfig(LocalDate today, LocalDate currentWeekStart) {
+        return jdbc.query("""
+                SELECT daily_enabled_from, weekly_enabled_from
+                FROM task_reward_auto_collection_config
+                WHERE singleton_key=1
+                """, rs -> {
+            if (!rs.next()) return new AutoCollectionConfig(today, currentWeekStart.plusWeeks(1));
+            return new AutoCollectionConfig(
+                    rs.getObject("daily_enabled_from", LocalDate.class),
+                    rs.getObject("weekly_enabled_from", LocalDate.class));
+        });
+    }
+
+    private int dailyGoalForDate(long userId, LocalDate date, int fallbackDailyGoal) {
+        List<Integer> goals = jdbc.query("""
+                SELECT daily_goal FROM task_daily_goals
+                WHERE user_id=? AND goal_date=?
+                """, (rs, row) -> rs.getInt(1), userId, date);
+        return goals.isEmpty() ? fallbackDailyGoal : goals.getFirst();
     }
 
     private int stepsOn(long userId, LocalDate date) {
@@ -203,10 +348,31 @@ public class TaskRewardService {
                 """, Integer.class, userId, from, to, dailyGoal);
     }
 
-    private static void requireComplete(boolean complete) {
-        if (!complete) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "TASK_NOT_COMPLETED");
+    private int completedGoalDaysUsingSavedGoals(
+            long userId, LocalDate from, LocalDate to, int fallbackDailyGoal) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*)
+                FROM daily_steps s
+                LEFT JOIN task_daily_goals g
+                  ON g.user_id=s.user_id AND g.goal_date=s.step_date
+                WHERE s.user_id=? AND s.step_date BETWEEN ? AND ?
+                  AND s.step_count>=COALESCE(g.daily_goal, ?)
+                """, Integer.class, userId, from, to, fallbackDailyGoal);
+    }
+
+    private void validateDailyGoal(long userId, int dailyGoal) {
+        if (userId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid user");
         }
+        if (dailyGoal < 5_000 || dailyGoal > 15_000 || dailyGoal % 500 != 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid daily goal");
+        }
+    }
+
+    private static boolean isCompleteOrSkip(boolean complete, boolean automatic) {
+        if (complete) return true;
+        if (automatic) return false;
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "TASK_NOT_COMPLETED");
     }
 
     private ClaimResult result(ClaimData claim, boolean alreadyClaimed) {
@@ -241,6 +407,8 @@ public class TaskRewardService {
             String bonusCode) {
     }
 
+    private record AutoCollectionConfig(LocalDate dailyEnabledFrom, LocalDate weeklyEnabledFrom) {}
+
     public record ClaimedTask(String taskCode, LocalDate periodStart) {}
 
     public record ClaimResult(
@@ -251,4 +419,11 @@ public class TaskRewardService {
             String bonusCode,
             boolean alreadyClaimed,
             long resourceBalance) {}
+
+    public record AutoCollectedTask(
+            String taskCode,
+            LocalDate periodStart,
+            String rewardType,
+            Long resourceAmount,
+            String bonusCode) {}
 }

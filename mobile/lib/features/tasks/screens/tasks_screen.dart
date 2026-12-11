@@ -54,6 +54,7 @@ class _TasksScreenState extends State<TasksScreen> {
   final Set<String> _claimedTaskIds = <String>{};
   final Set<String> _claimingTaskIds = <String>{};
   bool _isLoadingClaims = true;
+  bool _autoCollectionNoticeOpen = false;
 
   @override
   void initState() {
@@ -141,6 +142,37 @@ class _TasksScreenState extends State<TasksScreen> {
   Future<void> _loadClaimedTasks(int userId) async {
     final request = ++_claimsRequest;
     bool current() => mounted && request == _claimsRequest && widget.userId == userId;
+
+    var newlyCollectedCount = 0;
+
+    // First flush any steps that are still waiting in the local outbox. The
+    // server then evaluates expired periods against its own daily_steps table.
+    try {
+      if (ApiClient.instance.currentUser?.id == userId &&
+          await ApiClient.instance.verifyOnline(userId)) {
+        final synchronized = await StepSyncRuntime.run(
+          userId,
+          refreshBalance: true,
+        );
+        if (current() && synchronized) {
+          final result = await ApiClient.instance.collectExpiredTaskRewards(
+            userId: userId,
+            dailyGoal: _effectiveDailyGoal,
+          );
+          final count = result['collectedCount'];
+          if (count is num) newlyCollectedCount = count.toInt();
+        }
+      }
+    } catch (error, stackTrace) {
+      // Automatic collection also runs on the backend scheduler. A temporary
+      // foreground sync failure must not hide already collected rewards.
+      debugPrint('Tasks automatic collection request failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    if (!current()) return;
+
+    final claimed = <String>{};
     try {
       final response = await ApiClient.instance.getTaskRewardClaims(
         userId,
@@ -150,7 +182,6 @@ class _TasksScreenState extends State<TasksScreen> {
       if (rawClaims is! List) {
         throw const FormatException('Сервер вернул некорректный список наград.');
       }
-      final claimed = <String>{};
       for (final raw in rawClaims) {
         if (raw is! Map<String, dynamic>) continue;
         final code = raw['taskCode'];
@@ -159,18 +190,93 @@ class _TasksScreenState extends State<TasksScreen> {
           claimed.add('$code:$period');
         }
       }
-      if (!current()) return;
-      setState(() {
-        _claimedTaskIds
-          ..clear()
-          ..addAll(claimed);
-        _isLoadingClaims = false;
-      });
     } catch (error, stackTrace) {
       debugPrint('Tasks claims loading error: $error');
       debugPrintStack(stackTrace: stackTrace);
-      if (!current()) return;
-      setState(() => _isLoadingClaims = false);
+    }
+
+    List<Map<String, dynamic>> autoRewards = const [];
+    try {
+      final pending = await ApiClient.instance.getPendingAutoTaskRewards(userId);
+      final rawRewards = pending['rewards'];
+      if (rawRewards is List) {
+        autoRewards = rawRewards
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+        for (final reward in autoRewards) {
+          final code = reward['taskCode'];
+          final period = reward['periodStart'];
+          if (code is String && period is String) {
+            claimed.add('$code:$period');
+          }
+        }
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Tasks automatic reward notice loading error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    if (!current()) return;
+    setState(() {
+      _claimedTaskIds
+        ..clear()
+        ..addAll(claimed);
+      _isLoadingClaims = false;
+    });
+
+    // Scheduler-collected rewards can already be in the database before the
+    // player opens this screen, so refresh based on the pending notice too.
+    if (newlyCollectedCount > 0 || autoRewards.isNotEmpty) {
+      await _refreshAfterAutomaticCollection(userId);
+    }
+
+    if (autoRewards.isNotEmpty && current() && !_autoCollectionNoticeOpen) {
+      _autoCollectionNoticeOpen = true;
+      try {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => _AutoCollectedRewardsDialog(
+            rewards: autoRewards,
+            onClose: () => Navigator.of(dialogContext).pop(),
+          ),
+        );
+
+        if (current()) {
+          try {
+            await ApiClient.instance.acknowledgeAutoTaskRewards(userId);
+          } catch (error, stackTrace) {
+            // Keep the notice pending on the server if acknowledgement fails.
+            debugPrint('Tasks automatic reward acknowledgement failed: $error');
+            debugPrintStack(stackTrace: stackTrace);
+          }
+        }
+      } finally {
+        _autoCollectionNoticeOpen = false;
+      }
+    }
+  }
+
+  Future<void> _refreshAfterAutomaticCollection(int userId) async {
+    if (!mounted || widget.userId != userId) return;
+    try {
+      final freshInventory = await BonusInventoryService.instance.refresh(userId);
+      if (mounted && widget.userId == userId) {
+        setState(() {
+          _inventory = freshInventory;
+          _isLoadingWallet = false;
+        });
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Tasks auto-collected inventory refresh error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    try {
+      await widget.onRewardsUpdated();
+    } catch (error, stackTrace) {
+      debugPrint('Tasks auto-collected balance refresh error: $error');
+      debugPrintStack(stackTrace: stackTrace);
     }
   }
 
@@ -1546,6 +1652,207 @@ class _JourneyStage extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AutoCollectedRewardsDialog extends StatelessWidget {
+  const _AutoCollectedRewardsDialog({
+    required this.rewards,
+    required this.onClose,
+  });
+
+  final List<Map<String, dynamic>> rewards;
+  final VoidCallback onClose;
+
+  static const _background = Color(0xFF08271E);
+  static const _border = Color(0xFF285C48);
+  static const _mint = Color(0xFF48DCA6);
+  static const _gold = Color(0xFFE0AE58);
+  static const _text = Color(0xFFF0F7F2);
+  static const _muted = Color(0xFFA8BEB3);
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 390, maxHeight: 620),
+        child: Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: _background,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: _border),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.4),
+                blurRadius: 28,
+                offset: const Offset(0, 14),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.auto_awesome_rounded, color: _gold, size: 31),
+              const SizedBox(height: 10),
+              const Text(
+                'НАГРАДЫ СОБРАНЫ',
+                style: TextStyle(
+                  color: _gold,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.1,
+                ),
+              ),
+              const SizedBox(height: 7),
+              const Text(
+                'Мы забрали их за тебя!',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: _text,
+                  fontSize: 21,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 5),
+              const Text(
+                'Ты выполнил задания, но не успел забрать награды. Они уже начислены.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: _muted, fontSize: 11, height: 1.4),
+              ),
+              const SizedBox(height: 15),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      for (final reward in rewards)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _AutoCollectedRewardRow(reward: reward),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 9),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: onClose,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _mint,
+                    foregroundColor: const Color(0xFF073326),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Text(
+                    'Отлично',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AutoCollectedRewardRow extends StatelessWidget {
+  const _AutoCollectedRewardRow({required this.reward});
+
+  final Map<String, dynamic> reward;
+
+  String get _taskTitle => switch (reward['taskCode']) {
+        'daily_goal' => 'Выполнить ежедневную цель',
+        'walking_time' => 'Время для прогулки',
+        'short_route' => 'Короткий маршрут',
+        'researcher' => 'Исследователь',
+        'consistency' => 'Постоянство',
+        _ => 'Задание',
+      };
+
+  String get _rewardTitle {
+    if (reward['rewardType'] == 'resource') {
+      final amount = reward['resourceAmount'];
+      return '+${amount is num ? amount.toInt() : 0} ОО';
+    }
+    return switch (reward['bonusCode']) {
+      'MULTIPLIER_15_1D' => 'Модификатор ×1,5',
+      'STREAK_FREEZE' => 'Заморозка серии ×1',
+      _ => 'Бонус добавлен в инвентарь',
+    };
+  }
+
+  String? get _periodLabel {
+    final value = reward['periodStart'];
+    if (value is! String) return null;
+    final date = DateTime.tryParse(value);
+    if (date == null) return null;
+    final day = date.day.toString().padLeft(2, '0');
+    final month = date.month.toString().padLeft(2, '0');
+    return '$day.$month.${date.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final period = _periodLabel;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF103B2F),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF285C48)),
+      ),
+      child: Row(
+        children: [
+          const CircleAvatar(
+            radius: 16,
+            backgroundColor: Color(0xFF244C3D),
+            child: Icon(Icons.card_giftcard_rounded, color: Color(0xFF48DCA6), size: 17),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _taskTitle,
+                  style: const TextStyle(
+                    color: Color(0xFFF0F7F2),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (period != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    period,
+                    style: const TextStyle(color: Color(0xFFA8BEB3), fontSize: 9),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            _rewardTitle,
+            textAlign: TextAlign.end,
+            style: const TextStyle(
+              color: Color(0xFFE0AE58),
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
             ),
           ),
         ],

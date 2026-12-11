@@ -149,7 +149,8 @@ class ApiClient {
   }
 
   Map<String, dynamic> _userJson(LudoUser user) => {
-    'id': user.id, 'displayName': user.displayName, 'email': user.email, 'avatarUrl': user.avatarUrl,
+    'id': user.id, 'username': user.username, 'displayName': user.displayName,
+    'email': user.email, 'avatarUrl': user.avatarUrl,
   };
 
   Future<void> _cacheUser(LudoUser user) => _profileCache.saveProfile(user.id, _userJson(user));
@@ -172,7 +173,7 @@ class ApiClient {
   /// Backend разделяет регистрацию и авторизацию на два endpoint,
   /// поэтому после успешной регистрации отправляется отдельный запрос входа.
   Future<LudoUser> registerAndLogin({
-    required String displayName,
+    required String username,
     required String email,
     required String password,
   }) async {
@@ -183,7 +184,7 @@ class ApiClient {
       path: '/api/users',
       withCsrf: true,
       body: <String, dynamic>{
-        'displayName': displayName.trim(),
+        'username': username.trim(),
         'email': email.trim(),
         'password': password,
         'birthDate': null,
@@ -203,7 +204,7 @@ class ApiClient {
     return user;
   }
 
-  /// Выполняет вход. Пока backend принимает для входа email.
+  /// Выполняет вход по email или уникальному username.
   Future<LudoUser> login({
     required String identifier,
     required String password,
@@ -220,7 +221,7 @@ class ApiClient {
       path: '/api/users/login',
       withCsrf: true,
       body: <String, dynamic>{
-        'email': identifier.trim(),
+        'identifier': identifier.trim(),
         'password': password,
       },
     );
@@ -1053,6 +1054,102 @@ class ApiClient {
     return result;
   }
 
+  /// Stores the active daily target for the current server-side game day.
+  /// The backend uses this snapshot when automatically evaluating expired tasks.
+  Future<void> saveTaskDailyGoal({
+    required int userId,
+    required int dailyGoal,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    await _request(
+      method: 'PUT',
+      path: '/api/users/$userId/tasks/daily-goal',
+      withCsrf: true,
+      body: <String, dynamic>{'dailyGoal': dailyGoal},
+    );
+    _checkEpoch(epoch);
+  }
+
+  /// Triggers a safe, idempotent collection of all completed expired tasks.
+  Future<Map<String, dynamic>> collectExpiredTaskRewards({
+    required int userId,
+    required int dailyGoal,
+  }) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    final response = await _request(
+      method: 'POST',
+      path: '/api/users/$userId/tasks/collect-expired',
+      withCsrf: true,
+      body: <String, dynamic>{'dailyGoal': dailyGoal},
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
+  /// Returns automatically collected rewards that have not yet been shown.
+  Future<Map<String, dynamic>> getPendingAutoTaskRewards(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final response = await _request(
+      method: 'GET',
+      path: '/api/users/$userId/tasks/auto-collections/pending',
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
+  /// Marks the automatic reward summary as seen after the player dismisses it.
+  Future<void> acknowledgeAutoTaskRewards(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    await _request(
+      method: 'POST',
+      path: '/api/users/$userId/tasks/auto-collections/acknowledge',
+      withCsrf: true,
+      body: <String, dynamic>{},
+    );
+    _checkEpoch(epoch);
+  }
+
+  /// Returns the unacknowledged welcome gift. Existing accounts have no row.
+  Future<Map<String, dynamic>> getWelcomeGift(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final response = await _request(
+      method: 'GET',
+      path: '/api/users/$userId/welcome-gift',
+    );
+    _checkEpoch(epoch);
+    return response;
+  }
+
+  /// Acknowledges the welcome dialog only after the player dismisses it.
+  Future<void> acknowledgeWelcomeGift(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    await _request(
+      method: 'POST',
+      path: '/api/users/$userId/welcome-gift/acknowledge',
+      withCsrf: true,
+      body: <String, dynamic>{},
+    );
+    _checkEpoch(epoch);
+  }
+
   /// Processes missed calendar days and returns the server-authoritative streak state.
   Future<Map<String, dynamic>> checkStreak({
     required int userId,
@@ -1474,7 +1571,7 @@ class ApiClient {
     }
 
     return switch (statusCode) {
-      401 => 'Неверный email или пароль.',
+      401 => 'Неверный email/логин или пароль.',
       403 => 'Сервер отклонил запрос. Обновите приложение и повторите попытку.',
       404 => 'Запрашиваемые данные не найдены.',
       409 => 'Пользователь с такими данными уже существует.',
@@ -1487,6 +1584,12 @@ class ApiClient {
   String _translateServerMessage(String message) {
     final normalized = message.toLowerCase();
 
+    if (normalized.contains('username is already taken')) {
+      return 'Этот логин уже занят. Придумайте другой.';
+    }
+    if (normalized.contains('username or email is already in use')) {
+      return 'Такой логин или email уже заняты.';
+    }
     if (normalized.contains('email is already registered') ||
         normalized.contains('email is already in use')) {
       return 'Пользователь с таким email уже зарегистрирован.';
@@ -1502,8 +1605,9 @@ class ApiClient {
         normalized.contains('valid jpeg or png')) {
       return 'Выбери корректную фотографию в формате JPG или PNG.';
     }
-    if (normalized.contains('invalid email or password')) {
-      return 'Неверный email или пароль.';
+    if (normalized.contains('invalid email/username or password') ||
+        normalized.contains('invalid email or password')) {
+      return 'Неверный email/логин или пароль.';
     }
     if (normalized.contains('email must be valid')) {
       return 'Введите корректный email.';
@@ -1531,18 +1635,22 @@ class ApiClient {
 
 class LudoUser {
   final int id;
+  final String username;
+  /// Effective display name. Falls back to username when display_name is empty.
   final String displayName;
   final String email;
   final String? avatarUrl;
 
   const LudoUser({
     required this.id,
+    this.username = '',
     required this.email,
     required this.displayName,
     this.avatarUrl,
   });
 
   LudoUser copyWith({
+    String? username,
     String? displayName,
     String? email,
     String? avatarUrl,
@@ -1550,6 +1658,7 @@ class LudoUser {
   }) {
     return LudoUser(
       id: id,
+      username: username ?? this.username,
       displayName: displayName ?? this.displayName,
       email: email ?? this.email,
       avatarUrl: clearAvatarUrl ? null : avatarUrl ?? this.avatarUrl,
@@ -1564,15 +1673,21 @@ class LudoUser {
       throw const ApiException('Сервер не вернул идентификатор пользователя.');
     }
 
+    final rawUsername = json['username'];
     final rawDisplayName = json['displayName'];
     final rawAvatarUrl = json['avatarUrl'];
+    final username = rawUsername is String && rawUsername.trim().isNotEmpty
+        ? rawUsername.trim()
+        : '';
+    final displayName = rawDisplayName is String && rawDisplayName.trim().isNotEmpty
+        ? rawDisplayName.trim()
+        : (username.isNotEmpty ? username : 'Пользователь');
 
     return LudoUser(
       id: id,
+      username: username,
       email: json['email'] as String? ?? '',
-      displayName: rawDisplayName is String && rawDisplayName.trim().isNotEmpty
-          ? rawDisplayName.trim()
-          : 'Пользователь',
+      displayName: displayName,
       avatarUrl: rawAvatarUrl is String && rawAvatarUrl.trim().isNotEmpty
           ? rawAvatarUrl.trim()
           : null,

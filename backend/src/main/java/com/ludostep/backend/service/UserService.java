@@ -1,19 +1,20 @@
 package com.ludostep.backend.service;
 
-import com.ludostep.backend.dto.UserRegistrationRequest;
-import com.ludostep.backend.dto.UpdateAccountRequest;
 import com.ludostep.backend.dto.ChangePasswordRequest;
+import com.ludostep.backend.dto.UpdateAccountRequest;
+import com.ludostep.backend.dto.UserLoginRequest;
+import com.ludostep.backend.dto.UserParametersRequest;
+import com.ludostep.backend.dto.UserRegistrationRequest;
 import com.ludostep.backend.entity.User;
 import com.ludostep.backend.repository.UserRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import com.ludostep.backend.dto.UserParametersRequest;
-import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
-import com.ludostep.backend.dto.UserLoginRequest;
-import java.time.Instant;
 
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -22,13 +23,16 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final WelcomeGiftService welcomeGifts;
 
     public UserService(
             UserRepository userRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            WelcomeGiftService welcomeGifts
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
+        this.welcomeGifts = welcomeGifts;
     }
 
     public Optional<User> findById(Long id) {
@@ -37,58 +41,83 @@ public class UserService {
 
     @Transactional
     public User register(UserRegistrationRequest request) {
-
-        String displayName = request.displayName().trim();
+        String username = normalizeUsername(request.username());
         String email = request.email().trim().toLowerCase(Locale.ROOT);
 
+        if (userRepository.existsByUsernameIgnoreCase(username)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Username is already taken");
+        }
         if (userRepository.existsByEmail(email)) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Email is already registered"
-            );
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email is already registered");
+        }
+
+        String displayName = request.displayName() == null
+                ? null
+                : request.displayName().trim();
+        if (displayName != null && displayName.isEmpty()) {
+            displayName = null;
         }
 
         User user = new User();
-
+        user.setUsername(username);
         user.setDisplayName(displayName);
         user.setEmail(email);
-        user.setPasswordHash(
-                passwordEncoder.encode(request.password())
-        );
+        user.setPasswordHash(passwordEncoder.encode(request.password()));
         user.setBirthDate(request.birthDate());
         user.setGender(request.gender());
 
-        return userRepository.save(user);
+        final User saved;
+        try {
+            // Flush here so username/email constraint violations are translated
+            // before a welcome gift is granted.
+            saved = userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException exception) {
+            // The database unique indexes are the final protection against two
+            // simultaneous registrations claiming the same login or email.
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Username or email is already in use",
+                    exception
+            );
+        }
+
+        // The user row and gift are part of the same transaction. The unique
+        // welcome_gifts.user_id key prevents a repeated grant.
+        welcomeGifts.grantToNewUser(saved.getId());
+        return saved;
+    }
+
+    private String normalizeUsername(String rawUsername) {
+        if (rawUsername == null || rawUsername.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Username is required");
+        }
+        String username = rawUsername.trim().toLowerCase(Locale.ROOT);
+        if (username.length() < 3 || username.length() > 50
+                || !username.matches("[\\p{L}\\p{N}_.-]+")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid username");
+        }
+        return username;
     }
 
     @Transactional
-    public User updateParameters(
-            Long id,
-            UserParametersRequest request
-    ) {
+    public User updateParameters(Long id, UserParametersRequest request) {
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "User not found"
-                ));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
         user.setHeightCm(request.heightCm());
         user.setWeightKg(request.weightKg());
         user.setBirthDate(request.birthDate());
         user.setGender(request.gender());
-
         return userRepository.save(user);
     }
 
     @Transactional
     public User updateAccount(Long id, UpdateAccountRequest request) {
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "User not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
         String displayName = request.displayName().trim();
         String email = request.email().trim().toLowerCase(Locale.ROOT);
-
         if (userRepository.existsByEmailAndIdNot(email, id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email is already registered");
         }
@@ -101,8 +130,7 @@ public class UserService {
     @Transactional
     public void changePassword(Long id, ChangePasswordRequest request) {
         User user = userRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "User not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
         if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Current password is incorrect");
@@ -117,29 +145,19 @@ public class UserService {
 
     @Transactional
     public User login(UserLoginRequest request) {
+        String identifier = request.identifier().trim().toLowerCase(Locale.ROOT);
+        Optional<User> result = identifier.contains("@")
+                ? userRepository.findByEmail(identifier)
+                : userRepository.findByUsernameIgnoreCase(identifier);
 
-        String email = request.email()
-                .trim()
-                .toLowerCase(Locale.ROOT);
+        User user = result.orElseThrow(() -> new ResponseStatusException(
+                HttpStatus.UNAUTHORIZED, "Invalid email/username or password"));
 
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.UNAUTHORIZED,
-                        "Invalid email or password"
-                ));
-
-        if (!passwordEncoder.matches(
-                request.password(),
-                user.getPasswordHash()
-        )) {
-            throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
-                    "Invalid email or password"
-            );
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid email/username or password");
         }
 
         user.setDateLastLogin(Instant.now());
-
         return userRepository.save(user);
     }
 }

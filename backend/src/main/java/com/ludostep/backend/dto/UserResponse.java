@@ -7,6 +7,7 @@ import java.time.LocalDate;
 
 public record UserResponse(
         Long id,
+        String username,
         String displayName,
         String email,
         String avatarUrl,
@@ -21,6 +22,7 @@ public record UserResponse(
                 : "/api/users/" + user.getId() + "/avatar";
         return new UserResponse(
                 user.getId(),
+                user.getUsername(),
                 user.getDisplayName(),
                 user.getEmail(),
                 avatarUrl,
