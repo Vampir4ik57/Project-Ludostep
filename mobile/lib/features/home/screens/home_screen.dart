@@ -1651,99 +1651,14 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   // ==========================================
-  // NEXT MILESTONE
-  // ==========================================
-
-  Widget _buildNextMilestone()
-  {
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: _HomeColors.surface,
-        borderRadius: BorderRadius.circular(17),
-        border: Border.all(
-          color: _HomeColors.border.withValues(alpha: 0.65),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 43,
-            height: 43,
-            decoration: BoxDecoration(
-              color: const Color(0xFF1B4938),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: const Icon(
-              Icons.explore_outlined,
-              color: _HomeColors.mintBright,
-              size: 23,
-            ),
-          ),
-          const SizedBox(width: 12),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Следующее открытие',
-                  style: TextStyle(
-                    color: _HomeColors.text,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                SizedBox(height: 5),
-                Text(
-                  'Продолжай двигаться, чтобы открывать '
-                  'новые точки своего маршрута.',
-                  style: TextStyle(
-                    color: _HomeColors.secondary,
-                    fontSize: 11,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ==========================================
   // QUEST REVEAL
   // ==========================================
 
   Widget _buildMainQuestReveal()
   {
-    return AnimatedBuilder(
-      animation: _scrollController,
-      child: _buildMainQuest(),
-      builder: (context, child)
-      {
-        final offset = _scrollController.hasClients
-            ? _scrollController.offset
-            : 0.0;
-
-        final rawProgress = ((offset - 15) / 85)
-            .clamp(0.0, 1.0)
-            .toDouble();
-
-        final progress = Curves.easeOutCubic.transform(rawProgress);
-
-        return IgnorePointer(
-          ignoring: progress < 0.95,
-          child: Opacity(
-            opacity: progress,
-            child: Transform.translate(
-              offset: Offset(0, 12 * (1 - progress)),
-              child: child,
-            ),
-          ),
-        );
-      },
-    );
+    // Keep the entire quest card visible at full opacity. The previous
+    // scroll-driven fade/translation made the card look partially rendered.
+    return _buildMainQuest();
   }
 
   // ==========================================
@@ -1865,12 +1780,6 @@ class _HomeScreenState extends State<HomeScreen>
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: _buildMainQuestReveal(),
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 13, 16, 0),
-              child: _buildNextMilestone(),
             ),
           ),
           const SliverToBoxAdapter(
