@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../../core/database/local_settings_cache.dart';
 import '../../../core/network/api_client.dart';
 import '../../inventory/services/bonus_inventory_service.dart';
-import '../../profile/services/appearance_preferences.dart';
 import '../../resources/models/resource_snapshot.dart';
 import '../../resources/repositories/resource_cache.dart';
 import 'expedition_background_painter.dart';
@@ -18,17 +17,17 @@ class WheelScreen extends StatefulWidget {
   const WheelScreen({
     super.key,
     required this.resourceBalance,
-    required this.prepareSpin,
     required this.onInventoryPressed,
     required this.onProfilePressed,
     this.onResourceBalanceChanged,
+    this.onSpinActivityChanged,
   });
 
   final int? resourceBalance;
-  final Future<bool> Function() prepareSpin;
   final VoidCallback onInventoryPressed;
   final VoidCallback onProfilePressed;
   final ValueChanged<int?>? onResourceBalanceChanged;
+  final ValueChanged<bool>? onSpinActivityChanged;
 
   @override
   State<WheelScreen> createState() => _WheelScreenState();
@@ -106,7 +105,6 @@ class _WheelScreenState extends State<WheelScreen>
   double _rotation = 0;
   bool _isSpinning = false;
   bool _isLoading = true;
-  bool _hasPending = false;
   int _spinCost = 100;
   int? _serverBalance;
   int? _userId;
@@ -114,7 +112,6 @@ class _WheelScreenState extends State<WheelScreen>
   Map<String, int> _categoryChances = const {};
   Map<String, int> _rarityChances = const {};
 
-  static final Set<int> _activeSpins = {};
   static const String _pendingSpinKey = 'wheel.pending_operation_id';
 
   @override
@@ -141,8 +138,47 @@ class _WheelScreenState extends State<WheelScreen>
 
   @override
   void dispose() {
+    if (_isSpinning) {
+      widget.onSpinActivityChanged?.call(false);
+    }
     _spinController.dispose();
     super.dispose();
+  }
+
+  void _setSpinActivity(bool active) {
+    if (!mounted) return;
+
+    if (_isSpinning != active) {
+      setState(() => _isSpinning = active);
+    }
+    widget.onSpinActivityChanged?.call(active);
+  }
+
+  /// Starts visible rotation while the authoritative result is being loaded.
+  /// The wheel will later decelerate into the exact server-selected sector.
+  void _startWaitingAnimation() {
+    _spinController.stop(canceled: false);
+    _spinController.duration = const Duration(milliseconds: 1100);
+    _spinAnimation = Tween<double>(
+      begin: _rotation,
+      end: _rotation + 2 * math.pi,
+    ).animate(CurvedAnimation(
+      parent: _spinController,
+      curve: Curves.linear,
+    ));
+    _spinController.value = 0;
+    _spinController.repeat();
+  }
+
+  /// Freezes a pending rotation if the server request fails or is cancelled.
+  void _stopWaitingAnimation() {
+    if (!_spinController.isAnimating) return;
+
+    final currentAngle = _spinAnimation.value;
+    _spinController.stop(canceled: false);
+    _rotation = currentAngle;
+    _spinAnimation = AlwaysStoppedAnimation<double>(_rotation);
+    _spinController.duration = const Duration(milliseconds: 5200);
   }
 
   String _formatNumber(int? value) {
@@ -176,9 +212,6 @@ class _WheelScreenState extends State<WheelScreen>
     });
 
     try {
-      final pending = await _pendingOperationId(userId);
-      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-      setState(() => _hasPending = pending != null);
       final info = await ApiClient.instance.getWheelInfo(userId);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
 
@@ -230,7 +263,7 @@ class _WheelScreenState extends State<WheelScreen>
     }
   }
 
-  Future<String?> _pendingOperationId(int userId) async {
+  Future<String> _pendingOperationId(int userId) async {
     final cached = await LocalSettingsCache.instance.read(userId, _pendingSpinKey);
     if (cached != null &&
         RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89a-fA-F][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
@@ -238,14 +271,13 @@ class _WheelScreenState extends State<WheelScreen>
       return cached.trim();
     }
 
-    return null;
+    final operationId = newBonusOperationId();
+    await LocalSettingsCache.instance.write(userId, _pendingSpinKey, operationId);
+    return operationId;
   }
 
   Future<void> _clearPendingOperation(int userId) async {
     await LocalSettingsCache.instance.write(userId, _pendingSpinKey, '');
-    if (mounted && ApiClient.instance.currentUser?.id == userId) {
-      setState(() => _hasPending = false);
-    }
   }
 
   Future<void> _spin() async {
@@ -256,58 +288,36 @@ class _WheelScreenState extends State<WheelScreen>
       return;
     }
 
-    if (!_activeSpins.add(userId)) {
-      _showMessage('Предыдущее вращение ещё обрабатывается. Повтори попытку.');
-      return;
-    }
-    setState(() => _isSpinning = true);
+    _setSpinActivity(true);
 
     try {
-      var operationId = await _pendingOperationId(userId);
-      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-      Map<String, dynamic>? result;
-      // A lookup cannot spend resources. Recover a committed spin before
-      // checking the balance or attempting any new paid operation.
-      if (operationId != null) {
-        if (ApiClient.instance.connection != SessionConnection.online &&
-            !await ApiClient.instance.recoverConnection(userId)) {
-          throw const ApiException('Подключись к серверу, чтобы получить результат.');
-        }
-        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-        result = await ApiClient.instance.getCompletedWheelSpin(userId, operationId);
-      }
-      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-      if (result == null) {
-        if (!await widget.prepareSpin()) {
-          throw const ApiException('Не удалось синхронизировать шаги. Повтори попытку.');
-        }
-        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+      // If the displayed balance is below the cost, refresh it first. This
+      // avoids showing a stale warning after a background step sync or reward.
+      final knownBalance = _serverBalance ?? widget.resourceBalance;
+      if (knownBalance != null && knownBalance < _spinCost) {
         final freshBalance = await _fetchAndApplyWheelBalance(userId);
         if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-        if (freshBalance == null) return;
-        // If a pending operation exists, a concurrent original request could
-        // have committed after the lookup. Let the server replay it even at 0.
-        if (operationId == null && freshBalance < _spinCost) {
-          setState(() => _isSpinning = false);
-          _showInsufficientResourcesNotice(requiredAmount: _spinCost,
-              availableAmount: freshBalance);
+        if (freshBalance != null && freshBalance < _spinCost) {
+          _showInsufficientResourcesNotice(
+            requiredAmount: _spinCost,
+            availableAmount: freshBalance,
+          );
           return;
         }
-        if (operationId == null) {
-          operationId = newBonusOperationId();
-          await LocalSettingsCache.instance.write(userId, _pendingSpinKey, operationId);
-          if (mounted && ApiClient.instance.currentUser?.id == userId) {
-            setState(() => _hasPending = true);
-          }
-        }
-        if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-        result = await ApiClient.instance.spinWheel(userId: userId, operationId: operationId);
       }
+
+      final operationId = await _pendingOperationId(userId);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
 
-      if (result['operationId']?.toString().toLowerCase() != operationId?.toLowerCase()) {
-        throw const FormatException('Сервер вернул результат другой операции.');
-      }
+      // Start moving immediately. The backend remains authoritative: the
+      // animation only settles after its persisted result is received.
+      _startWaitingAnimation();
+      final result = await ApiClient.instance.spinWheel(
+        userId: userId,
+        operationId: operationId,
+      );
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+
       final categoryCode = result['categoryCode'];
       final rarityCode = result['rarityCode'];
       if (categoryCode is! String || rarityCode is! String) {
@@ -330,15 +340,18 @@ class _WheelScreenState extends State<WheelScreen>
       await _refreshAfterSpin(userId, result);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
 
-      await _showSpinResult(result);
-      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
       await _clearPendingOperation(userId);
+      if (!mounted) return;
+      _setSpinActivity(false);
+      await _showSpinResult(result);
     } on TickerCanceled {
       // Keep the operation ID. A later retry will retrieve the same server spin.
-      if (mounted) setState(() => _isSpinning = false);
     } on ApiException catch (error) {
-      if (_isInsufficientResourcesError(error)) {
+      if ([400, 403, 404, 409, 422].contains(error.statusCode)) {
         await _clearPendingOperation(userId);
+      }
+
+      if (_isInsufficientResourcesError(error)) {
         // The server is authoritative: a concurrent transaction may have
         // changed the balance after the screen was opened.
         int? available;
@@ -348,7 +361,6 @@ class _WheelScreenState extends State<WheelScreen>
           debugPrint('Wheel balance refresh after insufficient resources failed: ${refreshError.runtimeType}');
         }
         if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-        setState(() => _isSpinning = false);
         _showInsufficientResourcesNotice(
           requiredAmount: _spinCost,
           availableAmount: available,
@@ -357,17 +369,17 @@ class _WheelScreenState extends State<WheelScreen>
       }
 
       if (!mounted) return;
-      setState(() => _isSpinning = false);
       _showMessage(error.message);
     } catch (error) {
       if (!mounted) return;
-      setState(() => _isSpinning = false);
       _showMessage(error is FormatException
           ? error.message
           : 'Не удалось выполнить вращение. Повтори попытку.');
     } finally {
-      _activeSpins.remove(userId);
-      if (mounted) setState(() => _isSpinning = false);
+      if (mounted) {
+        _stopWaitingAnimation();
+        _setSpinActivity(false);
+      }
     }
   }
 
@@ -660,12 +672,20 @@ class _WheelScreenState extends State<WheelScreen>
   }
 
   Future<void> _animateToSector(int selectedIndex) async {
-    const sectorAngle = 2 * math.pi / 8;
+    const fullTurn = 2 * math.pi;
+    const sectorAngle = fullTurn / 8;
+
+    // Preserve the angle reached by the waiting animation, then decelerate
+    // from that exact position to the category chosen by the backend.
+    final currentAngle = _spinAnimation.value;
+    _spinController.stop(canceled: false);
+    _rotation = currentAngle;
+    _spinController.duration = const Duration(milliseconds: 5200);
+
     final targetModulo = ((8 - selectedIndex) % 8) * sectorAngle;
-    final currentModulo = _rotation % (2 * math.pi);
-    final correction = (targetModulo - currentModulo + 2 * math.pi) %
-        (2 * math.pi);
-    final targetRotation = _rotation + 6 * 2 * math.pi + correction;
+    final currentModulo = _rotation % fullTurn;
+    final correction = (targetModulo - currentModulo + fullTurn) % fullTurn;
+    final targetRotation = _rotation + 6 * fullTurn + correction;
 
     _spinAnimation = Tween<double>(
       begin: _rotation,
@@ -677,7 +697,10 @@ class _WheelScreenState extends State<WheelScreen>
 
     await _spinController.forward(from: 0).orCancel;
     if (!mounted) return;
-    setState(() => _rotation = targetRotation);
+    setState(() {
+      _rotation = targetRotation;
+      _spinAnimation = AlwaysStoppedAnimation<double>(_rotation);
+    });
   }
 
   Future<void> _refreshAfterSpin(
@@ -695,9 +718,6 @@ class _WheelScreenState extends State<WheelScreen>
         );
         await ResourceCache.instance.save(userId, snapshot, generation);
       }
-      if (rewardType == 'cosmetic') {
-        await AppearancePreferencesStore.instance.refresh(userId);
-      }
       final displayed = await ResourceCache.instance.displayBalance(userId);
       if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
       setState(() => _serverBalance = displayed ?? _serverBalance);
@@ -707,7 +727,7 @@ class _WheelScreenState extends State<WheelScreen>
       // the next resource/inventory refresh will reconcile the local cache.
       debugPrint('Wheel post-spin refresh error: ${error.runtimeType}');
       final balance = result['resourceBalance'];
-      if (balance is int && mounted && ApiClient.instance.currentUser?.id == userId) {
+      if (balance is int && mounted) {
         setState(() => _serverBalance = balance);
         widget.onResourceBalanceChanged?.call(balance);
       }
@@ -741,9 +761,7 @@ class _WheelScreenState extends State<WheelScreen>
 
     String detail;
     if (routePlaceholder) {
-      detail = result['rewardCode'] == 'ROUTE_REFUND'
-          ? 'Маршруты пока недоступны. Возвращено $amount ОО — полная стоимость вращения.'
-          : 'Маршруты пока недоступны. Это вращение было выполнено до введения возврата стоимости.';
+      detail = 'Этот сектор уже отмечен на карте, но система маршрутов пока готовится. Очки за вращение списаны, маршрут будет добавлен позже.';
     } else if (duplicate) {
       detail = 'Предмет уже есть в коллекции. Вместо повтора начислено ${amount ?? result['duplicateCompensation'] ?? 0} ОО.';
     } else if (rewardType == 'resource') {
@@ -913,19 +931,36 @@ class _WheelScreenState extends State<WheelScreen>
               width: wheelSize,
               height: wheelSize,
               child: AnimatedBuilder(
-                animation: _spinAnimation,
+                // Listen to the stable controller, not the replaceable Tween.
+                // This prevents missed subscriptions between consecutive spins.
+                animation: _spinController,
                 builder: (context, child) => Transform.rotate(
                   angle: _spinAnimation.value,
                   child: child,
                 ),
                 child: Image.asset(
-                  'assets/wheel/wheel_disc.png',
+                  'assets/wheel/wheel_inner.png',
                   fit: BoxFit.contain,
                   filterQuality: FilterQuality.high,
                 ),
               ),
             ),
           ),
+          // Внешний контур и все лампочки — отдельный неподвижный слой.
+          // Он находится поверх вращающегося диска, поэтому огни не вращаются.
+          Positioned(
+            top: 36,
+            child: SizedBox(
+              width: wheelSize,
+              height: wheelSize,
+              child: Image.asset(
+                'assets/wheel/wheel_frame.png',
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.high,
+              ),
+            ),
+          ),
+          // Указатель остаётся отдельным неподвижным верхним слоем.
           Positioned(
             top: 36,
             child: SizedBox(
@@ -1024,11 +1059,9 @@ class _WheelScreenState extends State<WheelScreen>
             ? null
             : _isLoading
                 ? null
-                : _hasPending
-                    ? _spin
-                    : _loadError != null
-                        ? _loadWheelInfo
-                        : _spin,
+                : _loadError != null
+                    ? _loadWheelInfo
+                    : _spin,
         style: FilledButton.styleFrom(
           backgroundColor: _mint,
           disabledBackgroundColor: _mint.withValues(alpha: 0.62),
@@ -1043,11 +1076,9 @@ class _WheelScreenState extends State<WheelScreen>
               ? 'Крутится...'
               : _isLoading
                   ? 'Загрузка...'
-                  : _hasPending
-                      ? 'Получить результат'
-                      : _loadError != null
-                          ? 'Повторить загрузку'
-                          : 'Крутить',
+                  : _loadError != null
+                      ? 'Повторить загрузку'
+                      : 'Крутить',
           style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
@@ -1281,7 +1312,9 @@ class _WheelScreenState extends State<WheelScreen>
             overscroll: false,
           ),
           child: SingleChildScrollView(
-            physics: const ClampingScrollPhysics(),
+            physics: _isSpinning
+                ? const NeverScrollableScrollPhysics()
+                : const ClampingScrollPhysics(),
             padding: const EdgeInsets.only(bottom: 20),
             child: Column(
               children: [
@@ -1334,6 +1367,13 @@ class _WheelScreenState extends State<WheelScreen>
             ),
           ),
         ),
+        if (_isSpinning)
+          const Positioned.fill(
+            child: ModalBarrier(
+              dismissible: false,
+              color: Colors.transparent,
+            ),
+          ),
       ],
     );
   }

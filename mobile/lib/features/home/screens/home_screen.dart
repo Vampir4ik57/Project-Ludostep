@@ -11,9 +11,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/network/server_config.dart';
 import '../../developer/developer_screen.dart';
 import '../../onboarding/screens/welcome_screen.dart';
-import '../../onboarding/widgets/welcome_gift_dialog.dart';
 import '../../profile/widgets/profile_panel.dart';
-import '../../profile/services/appearance_preferences.dart';
 import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
 import '../../profile/services/walk_reminder_notification_service.dart';
@@ -23,7 +21,6 @@ import '../../step_tracking/services/step_sync_service.dart';
 import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
-import '../../step_tracking/repositories/step_sync_repository.dart';
 import '../../step_tracking/repositories/step_attribution_repository.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../tasks/screens/tasks_screen.dart';
@@ -75,10 +72,11 @@ class _HomeScreenState extends State<HomeScreen>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin
 {
   // 0 — задания, 1 — колесо, 2 — главная,
-  // 3 — награды, 4 — карта.
+  // 3 — достижения, 4 — карта.
   int _selectedIndex = 2;
   int _tasksRevision = 0;
   int _achievementsRevision = 0;
+  bool _isWheelInteractionLocked = false;
 
   final ScrollController _scrollController = ScrollController(
     initialScrollOffset: 0,
@@ -126,9 +124,6 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void>? _dailyGoalReady;
   bool _streakCheckInFlight = false;
   bool _streakDialogOpen = false;
-  bool _welcomeGiftChecked = false;
-  bool _welcomeGiftDialogOpen = false;
-  Future<void>? _welcomeGiftFlow;
   bool _streakHistoryReady = true;
   String _distanceUnit = 'km';
 
@@ -150,9 +145,6 @@ class _HomeScreenState extends State<HomeScreen>
       },
     );
     _dailyGoalReady = _loadDailyGoal();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_ensureWelcomeGiftShown());
-    });
     unawaited(_refreshNetworkAndSteps());
     _loadAppSettings();
     _startStepTimer();
@@ -282,21 +274,6 @@ class _HomeScreenState extends State<HomeScreen>
         });
       }
 
-      // The backend stores today's goal so expired tasks can be evaluated
-      // without trusting a client-supplied value at the time of collection.
-      try
-      {
-        await ApiClient.instance.saveTaskDailyGoal(
-          userId: userId,
-          dailyGoal: settings.dailyStepGoal,
-        );
-      }
-      catch (goalSyncError, goalSyncStackTrace)
-      {
-        debugPrint('Daily goal sync error: $goalSyncError');
-        debugPrintStack(stackTrace: goalSyncStackTrace);
-      }
-
       // Восстанавливаем расписание текущего пользователя после запуска приложения
       // или переключения аккаунта. Разрешение повторно не запрашивается.
       try
@@ -373,24 +350,13 @@ class _HomeScreenState extends State<HomeScreen>
     await _refreshDisplayedResource(userId);
     if (ok && _streakHistoryReady && mounted && !_isLoggingOut &&
         api.currentUser?.id == userId) {
-      unawaited(_checkStreak(userId));
-    }
-    if (ok && mounted && !_isLoggingOut && api.currentUser?.id == userId) {
-      unawaited(
-        AppearancePreferencesStore.instance.refresh(userId).then<void>(
-          (_) {},
-          onError: (Object error, StackTrace stack) {
-            debugPrint('Appearance sync failed: ${error.runtimeType}');
-          },
-        ),
-      );
+      await _checkStreak(userId);
     }
     return ok;
   }
 
-  /// Refreshes today's step reading and synchronizes pending step/resource
-  /// changes before the wheel spin or an achievement reward claim.
-  Future<bool> _prepareWheelSpin(int userId) async {
+  /// Refreshes today's steps and syncs them before an achievement reward is claimed.
+  Future<bool> _prepareAchievementClaim(int userId) async {
     if (!mounted || _isLoggingOut ||
         ApiClient.instance.currentUser?.id != userId) {
       return false;
@@ -405,89 +371,6 @@ class _HomeScreenState extends State<HomeScreen>
     return _syncStepsAndResources(userId);
   }
 
-  Future<void> _ensureWelcomeGiftShown() {
-    if (_welcomeGiftChecked || !mounted || _isLoggingOut) {
-      return Future<void>.value();
-    }
-    final active = _welcomeGiftFlow;
-    if (active != null) return active;
-
-    late final Future<void> flow;
-    flow = _showWelcomeGiftIfPending().whenComplete(() {
-      if (identical(_welcomeGiftFlow, flow)) _welcomeGiftFlow = null;
-    });
-    _welcomeGiftFlow = flow;
-    return flow;
-  }
-
-  Future<void> _showWelcomeGiftIfPending() async {
-    final userId = ApiClient.instance.currentUser?.id;
-    if (userId == null || _welcomeGiftDialogOpen || !mounted || _isLoggingOut) {
-      return;
-    }
-
-    try {
-      final gift = await ApiClient.instance.getWelcomeGift(userId);
-      if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) {
-        return;
-      }
-      _welcomeGiftChecked = true;
-      if (gift['eligible'] != true) return;
-
-      final amount = gift['amount'];
-      if (amount is! num || amount.toInt() != 200) {
-        debugPrint('Welcome gift response has an unexpected amount.');
-        return;
-      }
-
-      _welcomeGiftDialogOpen = true;
-      final destination = await showDialog<int>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => WelcomeGiftDialog(
-          onDestinationSelected: (index) {
-            Navigator.of(dialogContext).pop(index);
-          },
-        ),
-      );
-
-      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
-      if (destination != null) {
-        setState(() => _selectedIndex = destination);
-      }
-
-      try {
-        await ApiClient.instance.acknowledgeWelcomeGift(userId);
-      } catch (error, stackTrace) {
-        // If acknowledgement fails, the server keeps the gift pending and
-        // the dialog can be shown again on the next launch.
-        debugPrint('Welcome gift acknowledgement failed: $error');
-        debugPrintStack(stackTrace: stackTrace);
-      }
-
-      // The welcome gift was credited during registration. Refresh the local
-      // resource snapshot so the visible balance includes the 200 ОО gift.
-      try {
-        final synchronized = await StepSyncRuntime.run(
-          userId,
-          refreshBalance: true,
-        );
-        if (synchronized && mounted && ApiClient.instance.currentUser?.id == userId) {
-          await _refreshDisplayedResource(userId);
-        }
-      } catch (error, stackTrace) {
-        debugPrint('Welcome gift balance refresh failed: $error');
-        debugPrintStack(stackTrace: stackTrace);
-      }
-    } catch (error, stackTrace) {
-      // A welcome-gift lookup must never block the home screen.
-      debugPrint('Welcome gift lookup failed: $error');
-      debugPrintStack(stackTrace: stackTrace);
-    } finally {
-      _welcomeGiftDialogOpen = false;
-    }
-  }
-
   Future<void> _checkStreak(int userId) async {
     if (_streakCheckInFlight || !mounted || _isLoggingOut ||
         ApiClient.instance.currentUser?.id != userId) {
@@ -497,7 +380,6 @@ class _HomeScreenState extends State<HomeScreen>
     _streakCheckInFlight = true;
     try {
       await _dailyGoalReady;
-      await _ensureWelcomeGiftShown();
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
 
       final json = await ApiClient.instance.checkStreak(
@@ -1285,8 +1167,15 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  void _setWheelInteractionLocked(bool locked) {
+    if (!mounted || _isWheelInteractionLocked == locked) return;
+    setState(() => _isWheelInteractionLocked = locked);
+  }
+
   void _selectTab(int index)
   {
+    if (_isWheelInteractionLocked) return;
+
     final enteringWheel = index == 1 && _selectedIndex != 1;
     // The home scroll pause belongs to the home tab only. Reset both flags
     // whenever the user changes tabs so a previous pause/continue gesture
@@ -2036,65 +1925,68 @@ class _HomeScreenState extends State<HomeScreen>
     const inactiveColor = Color(0xFFA6B3AC);
     const activeColor = Colors.white;
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        height: 57,
-        margin: const EdgeInsets.fromLTRB(8, 3, 8, 6),
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        decoration: BoxDecoration(
-          color: _HomeColors.navigation,
-          borderRadius: BorderRadius.circular(30),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.10),
+    return AbsorbPointer(
+      absorbing: _isWheelInteractionLocked,
+      child: SafeArea(
+        top: false,
+        child: Container(
+          height: 57,
+          margin: const EdgeInsets.fromLTRB(8, 3, 8, 6),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(
+            color: _HomeColors.navigation,
+            borderRadius: BorderRadius.circular(30),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.10),
+            ),
           ),
-        ),
-        child: Row(
-          children: [
-            _buildNavItem(
-              index: 0,
-              label: 'Задания',
-              icon: Icon(
-                Icons.error_outline_rounded,
-                color: _selectedIndex == 0 ? activeColor : inactiveColor,
-                size: 27,
+          child: Row(
+            children: [
+              _buildNavItem(
+                index: 0,
+                label: 'Задания',
+                icon: Icon(
+                  Icons.error_outline_rounded,
+                  color: _selectedIndex == 0 ? activeColor : inactiveColor,
+                  size: 27,
+                ),
               ),
-            ),
-            _buildNavItem(
-              index: 1,
-              label: 'Колесо',
-              icon: _WheelNavIcon(
-                color: _selectedIndex == 1 ? activeColor : inactiveColor,
+              _buildNavItem(
+                index: 1,
+                label: 'Колесо',
+                icon: _WheelNavIcon(
+                  color: _selectedIndex == 1 ? activeColor : inactiveColor,
+                ),
               ),
-            ),
-            _buildNavItem(
-              index: 2,
-              label: 'Главная',
-              icon: Icon(
-                Icons.home_rounded,
-                color: _selectedIndex == 2 ? activeColor : inactiveColor,
-                size: 30,
+              _buildNavItem(
+                index: 2,
+                label: 'Главная',
+                icon: Icon(
+                  Icons.home_rounded,
+                  color: _selectedIndex == 2 ? activeColor : inactiveColor,
+                  size: 30,
+                ),
               ),
-            ),
-            _buildNavItem(
-              index: 3,
-              label: 'Награды',
-              icon: Icon(
-                Icons.star_rounded,
-                color: _selectedIndex == 3 ? activeColor : inactiveColor,
-                size: 27,
+              _buildNavItem(
+                index: 3,
+                label: 'Достижения',
+                icon: Icon(
+                  Icons.star_rounded,
+                  color: _selectedIndex == 3 ? activeColor : inactiveColor,
+                  size: 27,
+                ),
               ),
-            ),
-            _buildNavItem(
-              index: 4,
-              label: 'Карта',
-              icon: Icon(
-                Icons.location_on_rounded,
-                color: _selectedIndex == 4 ? activeColor : inactiveColor,
-                size: 27,
+              _buildNavItem(
+                index: 4,
+                label: 'Карта',
+                icon: Icon(
+                  Icons.location_on_rounded,
+                  color: _selectedIndex == 4 ? activeColor : inactiveColor,
+                  size: 27,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2186,8 +2078,6 @@ class _HomeScreenState extends State<HomeScreen>
       case 1:
         final wheelUserId = ApiClient.instance.currentUser?.id;
         page = WheelScreen(
-          prepareSpin: () async =>
-              wheelUserId != null && await _prepareWheelSpin(wheelUserId),
           resourceBalance: _resourceBalance,
           onInventoryPressed: () => unawaited(_openInventory()),
           onProfilePressed: () => unawaited(_showProfilePanel()),
@@ -2197,6 +2087,7 @@ class _HomeScreenState extends State<HomeScreen>
               setState(() => _resourceBalance = balance);
             }
           },
+          onSpinActivityChanged: _setWheelInteractionLocked,
         );
         break;
       case 3:
@@ -2205,7 +2096,7 @@ class _HomeScreenState extends State<HomeScreen>
             ? _buildPlaceholderPage(
                 icon: Icons.star_outline_rounded,
                 title: 'Достижения',
-                description: 'Войдите в аккаунт.',
+                description: 'Войдите в аккаунт, чтобы видеть свои достижения.',
               )
             : AchievementsScreen(
                 key: ValueKey('achievements-$achievementUserId'),
@@ -2214,7 +2105,7 @@ class _HomeScreenState extends State<HomeScreen>
                 online: ApiClient.instance.connection == SessionConnection.online,
                 onInventory: () => unawaited(_openInventory()),
                 onProfile: () => unawaited(_showProfilePanel()),
-                prepareClaim: () => _prepareWheelSpin(achievementUserId),
+                prepareClaim: () => _prepareAchievementClaim(achievementUserId),
                 onRewardsUpdated: () => _refreshDisplayedResource(achievementUserId),
               );
         break;
@@ -2239,47 +2130,71 @@ class _HomeScreenState extends State<HomeScreen>
         systemNavigationBarIconBrightness: Brightness.light,
         systemNavigationBarDividerColor: Colors.transparent,
       ),
-      child: Scaffold(
-        backgroundColor: _HomeColors.background,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            const Positioned.fill(
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: ExpeditionBackgroundPainter(),
+      child: PopScope(
+        canPop: !_isWheelInteractionLocked,
+        child: Scaffold(
+          backgroundColor: _HomeColors.background,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              const Positioned.fill(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: ExpeditionBackgroundPainter(),
+                  ),
                 ),
               ),
-            ),
-            SafeArea(child: Column(
-              children: [
-                if (ApiClient.instance.connection != SessionConnection.online)
-                  Material(
-                    color: _HomeColors.surface,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-                      child: Row(children: [
-                        const Icon(Icons.cloud_off_rounded, size: 15, color: _HomeColors.secondary),
-                        const SizedBox(width: 8),
-                        Expanded(child: Text(
-                          switch (ApiClient.instance.connection) {
-                            SessionConnection.expired => 'Требуется повторный вход',
-                            SessionConnection.offline => 'Нет соединения',
-                            _ => 'Сервер недоступен',
-                          },
-                          style: const TextStyle(fontSize: 12, color: _HomeColors.secondary),
-                        )),
-                        if (ApiClient.instance.connection == SessionConnection.expired)
-                          TextButton(onPressed: _isLoggingOut ? null : _requestReauthentication, child: const Text('Войти')),
-                      ]),
-                    ),
-                  ),
-                Expanded(child: page),
-              ],
-            )),
-          ],
+              SafeArea(
+                child: Column(
+                  children: [
+                    if (ApiClient.instance.connection != SessionConnection.online)
+                      Material(
+                        color: _HomeColors.surface,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 3,
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.cloud_off_rounded,
+                                size: 15,
+                                color: _HomeColors.secondary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  switch (ApiClient.instance.connection) {
+                                    SessionConnection.expired => 'Требуется повторный вход',
+                                    SessionConnection.offline => 'Нет соединения',
+                                    _ => 'Сервер недоступен',
+                                  },
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: _HomeColors.secondary,
+                                  ),
+                                ),
+                              ),
+                              if (ApiClient.instance.connection == SessionConnection.expired)
+                                TextButton(
+                                  onPressed: _isLoggingOut
+                                      ? null
+                                      : _requestReauthentication,
+                                  child: const Text('Войти'),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    Expanded(child: page),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          bottomNavigationBar: _buildBottomNavigation(),
         ),
-        bottomNavigationBar: _buildBottomNavigation(),
       ),
     );
   }
