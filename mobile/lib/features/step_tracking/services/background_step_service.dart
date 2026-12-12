@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:workmanager/workmanager.dart';
 
+import '../../../core/time/game_clock.dart';
 import '../models/daily_steps.dart';
 import '../repositories/step_repository.dart';
 import '../repositories/step_attribution_repository.dart';
@@ -31,9 +32,10 @@ void backgroundStepDispatcher() {
     if (task != backgroundStepTask) return true;
     final source = HealthConnectStepSource();
     final service = StepTrackingService(source, _SessionStepRepository(userId));
+    await GameClock.initialize();
     return runBackgroundStepRefresh(
       userId: userId,
-      now: DateTime.now(),
+      now: DateTime.now().toUtc(),
       ownsSession: _ownsSession,
       canReadInBackground: () async =>
           await source.isAvailable() && await source.hasPermission() &&

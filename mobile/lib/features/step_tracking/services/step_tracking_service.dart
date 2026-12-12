@@ -1,3 +1,4 @@
+import '../../../core/time/game_clock.dart';
 import '../models/daily_steps.dart';
 import '../repositories/step_repository.dart';
 import '../repositories/step_attribution_repository.dart';
@@ -10,8 +11,15 @@ class StepTrackingService {
   final StepRepository repository;
   final StepAttribution attribution;
 
-  Future<DailySteps?> cachedToday(int userId, DateTime now) =>
-      repository.getDay(userId, DailySteps.dateKey(now));
+  /// Converts any DateTime implementation (including TZDateTime) to a native
+  /// UTC DateTime while preserving the exact instant and microseconds.
+  static DateTime _asUtcInstant(DateTime value) =>
+      DateTime.fromMicrosecondsSinceEpoch(value.microsecondsSinceEpoch, isUtc: true);
+
+  Future<DailySteps?> cachedToday(int userId, DateTime now) async {
+    await GameClock.initialize();
+    return repository.getDay(userId, GameClock.dateKeyAt(now));
+  }
 
   Future<void> _checkAccess() async {
     if (!await source.isAvailable()) {
@@ -36,7 +44,10 @@ class StepTrackingService {
     var count = cached?.legacyStepCount ??
         (cached == null ? 0 : await attribution.legacyCount(userId, date));
     for (final (from, to) in windows) {
-      final steps = await source.readSteps(from, to);
+      // Do not leak TZDateTime objects across the StepSource boundary.
+      // Some plugins and test doubles compare native DateTime values, while
+      // TZDateTime has its own equality semantics. Keep both bounds native UTC.
+      final steps = await source.readSteps(_asUtcInstant(from), _asUtcInstant(to));
       if (steps == null || steps < 0) return null;
       count += steps;
     }
@@ -49,13 +60,15 @@ class StepTrackingService {
     // Do not decrease an already credited total (server uses GREATEST).
     if (cached != null && cached.realCount > count) count = cached.realCount;
     return repository.save(DailySteps(userId: userId, date: date, count: count,
-      updatedAt: readStartedAt, source: source.id), scope: scope);
+      updatedAt: readStartedAt.toUtc(), source: source.id), scope: scope);
   }
 
   Future<DailySteps> refreshToday(int userId, DateTime now) async {
+    await GameClock.initialize();
     await _checkAccess();
-    final start = DateTime(now.year, now.month, now.day);
-    final day = await _readDay(userId, start, now, createEmpty: true);
+    final gameNow = GameClock.at(now);
+    final start = GameClock.startOfDayAt(now);
+    final day = await _readDay(userId, start, gameNow, createEmpty: true);
     if (day == null) throw StateError('Нет доступных данных о шагах');
     return day;
   }
@@ -63,15 +76,16 @@ class StepTrackingService {
   /// Read only owned intervals, including missed days before the first saved
   /// daily total. Old pre-migration days are left untouched.
   Future<bool> restorePreviousDays(int userId, DateTime now) async {
-    final today = DateTime(now.year, now.month, now.day);
-    final limit = DateTime(today.year, today.month, today.day - 29);
+    await GameClock.initialize();
+    final today = GameClock.startOfDayAt(now);
+    final limit = GameClock.dayBoundaryOffset(today, -29);
     final windows = await attribution.intervals(userId, limit, today);
     if (windows.isEmpty) return true;
     await _checkAccess();
     var complete = true;
-    var day = DateTime(windows.first.$1.year, windows.first.$1.month, windows.first.$1.day);
+    var day = GameClock.startOfDayAt(windows.first.$1);
     while (day.isBefore(today)) {
-      final next = DateTime(day.year, day.month, day.day + 1);
+      final next = GameClock.nextDayBoundary(day);
       if (windows.any((w) => w.$1.isBefore(next) && w.$2.isAfter(day))) {
         if (await _readDay(userId, day, next) == null) complete = false;
       }

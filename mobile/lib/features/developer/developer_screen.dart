@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/database/local_database.dart';
 import '../../core/network/api_client.dart';
+import '../../core/time/game_clock.dart';
 import '../../core/network/server_config.dart';
 import '../inventory/models/bonus_inventory.dart';
 import '../inventory/repositories/bonus_cache.dart';
@@ -82,10 +83,11 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
   }
 
   Future<void> _reload() async {
+    await GameClock.initialize();
     _requireOwner();
     final server = await _api.serverUrl();
     final days = await StepRepository.instance.getAllDays(_id);
-    final today = await StepRepository.instance.getDay(_id, DailySteps.dateKey(DateTime.now()));
+    final today = await StepRepository.instance.getDay(_id, GameClock.dateKeyAt(DateTime.now()));
     final queue = await StepSyncRepository().pending(_id);
     final snapshot = await ResourceCache.instance.readSnapshot(_id);
     final displayed = await ResourceCache.instance.displayBalance(_id);
@@ -137,11 +139,13 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
   }
 
   Future<String> _readHealthDiagnostic() async {
+    await GameClock.initialize();
     final lines = <String>[];
     try {
       final source = HealthConnectStepSource();
-      final now = DateTime.now();
-      final start = DateTime(now.year, now.month, now.day);
+      final now = DateTime.now().toUtc();
+      final start = GameClock.startOfDayAt(now);
+      final gameNow = GameClock.at(now);
       final available = await source.isAvailable();
       lines.add('Health Connect доступен: $available');
       if (!available) return 'Health Connect недоступен.';
@@ -149,13 +153,13 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
       lines.add('Разрешение READ_STEPS: $permitted');
       if (!permitted) return 'Нет разрешения на чтение шагов.';
       final attribution = StepAttributionRepository.instance;
-      final windows = await attribution.intervals(_id, start, now);
+      final windows = await attribution.intervals(_id, start, gameNow);
       lines.add('Интервалов текущего аккаунта: ${windows.length}');
-      lines.add('Legacy шаги: ${await attribution.legacyCount(_id, DailySteps.dateKey(now))}');
-      final all = await source.readSteps(start, now);
+      lines.add('Legacy шаги: ${await attribution.legacyCount(_id, GameClock.dateKeyAt(now))}');
+      final all = await source.readSteps(start.toUtc(), gameNow.toUtc());
       lines.add('Health Connect за весь день (только диагностика): $all');
       for (final (from, to) in windows) {
-        final count = await source.readSteps(from, to);
+        final count = await source.readSteps(from.toUtc(), to.toUtc());
         lines.add('Интервал ${from.toIso8601String()} — ${to.toIso8601String()}: $count');
       }
       _requireOwner();
@@ -220,7 +224,7 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
   String get _report => [
     'LudoStep DEV REPORT', 'Время: ${DateTime.now().toIso8601String()}',
     'Backend: $_server', 'Ping: ${_value(_ping)} ms', 'User ID: $_id', 'Сессия: $_session',
-    'Дата шагов: ${_today?.date ?? DailySteps.dateKey(DateTime.now())}',
+    'Дата шагов: ${_today?.date ?? GameClock.dateKeyAt(DateTime.now())}',
     'Реальные учтённые шаги: ${_value(_today?.realCount)}', 'DEV шаги: ${_value(_today?.devSteps)}',
     'Локальные шаги: ${_value(_today?.count)}', 'Последний ACK: ${_value(_today?.syncedStepCount)}',
     'Локальный прогноз баланса: ${_value(_displayBalance)}',

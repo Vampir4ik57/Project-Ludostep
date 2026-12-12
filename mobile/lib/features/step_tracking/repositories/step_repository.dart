@@ -1,6 +1,7 @@
 import 'package:sqflite_sqlcipher/sqflite.dart';
 
 import '../../../core/database/local_database.dart';
+import '../../../core/time/game_clock.dart';
 import '../models/daily_steps.dart';
 import 'step_attribution_repository.dart';
 
@@ -35,9 +36,10 @@ class StepRepository {
     return rows.isEmpty ? null : DailySteps.fromMap(rows.first);
   }
 
-  /// Add only positive test steps, for the current tracking owner and local day.
+  /// Add only positive test steps, for the current tracking owner and game day.
   /// Persist offset and total atomically; ACK/version checks remain unchanged.
   Future<DailySteps> addDeveloperSteps(int userId, int amount, DateTime now) async {
+    await GameClock.initialize();
     if (userId <= 0 || amount <= 0 || amount > 2147483647) {
       throw ArgumentError('Некорректное количество шагов');
     }
@@ -46,7 +48,7 @@ class StepRepository {
       final active = await txn.query(StepAttributionRepository.table,
           where: 'ended_at IS NULL AND user_id=?', whereArgs: [userId]);
       if (active.isEmpty) throw StateError('Аккаунт изменился');
-      final date = DailySteps.dateKey(now);
+      final date = GameClock.dateKeyAt(now);
       final args = [userId, date];
       const where = 'user_id = ? AND step_date = ?';
       final rows = await txn.query(_table, where: where, whereArgs: args);

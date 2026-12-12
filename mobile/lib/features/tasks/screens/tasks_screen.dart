@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/time/game_clock.dart';
 
 import '../../profile/widgets/profile_background_painter.dart';
 import '../../step_tracking/models/daily_steps.dart';
@@ -394,9 +395,11 @@ class _TasksScreenState extends State<TasksScreen> {
       );
   }
 
-  DateTime get _today => _dateOnly(_inventory?.today() ?? DateTime.now());
+  DateTime get _today =>
+      _dateOnly(_inventory?.today() ?? GameClock.todayDate());
 
-  DateTime _dateOnly(DateTime value) => DateTime(value.year, value.month, value.day);
+  DateTime _dateOnly(DateTime value) =>
+      DateTime.utc(value.year, value.month, value.day);
 
   DateTime get _weekStart => _today.subtract(Duration(days: _today.weekday - 1));
 

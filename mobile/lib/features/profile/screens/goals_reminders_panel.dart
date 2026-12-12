@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
 import '../services/goals_reminder_settings.dart';
+import '../services/daily_goal_schedule.dart';
 import '../services/notification_preferences.dart';
 import '../services/walk_reminder_notification_service.dart';
 
@@ -228,6 +229,9 @@ class _GoalsRemindersPanelState extends State<GoalsRemindersPanel> {
     });
 
     final settings = _currentSettings;
+    final goalChanged = settings.dailyStepGoal != _initialSettings.dailyStepGoal;
+    var settingsSaved = false;
+    var goalScheduleAttempted = false;
 
     try {
       final notificationPreferences =
@@ -249,7 +253,20 @@ class _GoalsRemindersPanelState extends State<GoalsRemindersPanel> {
         }
       }
 
+      // Планируем новую цель ДО обновления пользовательской настройки.
+      // Так HomeScreen не сможет успеть прочитать уже новое значение и
+      // ошибочно применить его к текущему дню, пока расписание ещё не записано.
+      if (goalChanged) {
+        goalScheduleAttempted = true;
+        await DailyGoalScheduleStore.instance.scheduleGoalChange(
+          userId: userId,
+          previousGoal: _initialSettings.dailyStepGoal,
+          newGoal: settings.dailyStepGoal,
+        );
+      }
+
       await GoalsReminderSettingsStore.instance.save(userId, settings);
+      settingsSaved = true;
 
       try {
         await _syncWalkReminderSchedule(
@@ -261,8 +278,20 @@ class _GoalsRemindersPanelState extends State<GoalsRemindersPanel> {
         debugPrintStack(stackTrace: stackTrace);
 
         // If scheduling fails, restore both the previous form values and
-        // the schedule state that was valid before this save.
+        // the previous pending-goal state.
         await GoalsReminderSettingsStore.instance.save(userId, _initialSettings);
+        if (goalChanged) {
+          try {
+            await DailyGoalScheduleStore.instance.scheduleGoalChange(
+              userId: userId,
+              previousGoal: settings.dailyStepGoal,
+              newGoal: _initialSettings.dailyStepGoal,
+            );
+          } catch (restoreGoalError, restoreGoalStackTrace) {
+            debugPrint('Daily goal schedule rollback error: $restoreGoalError');
+            debugPrintStack(stackTrace: restoreGoalStackTrace);
+          }
+        }
         try {
           await _syncWalkReminderSchedule(
             settings: _initialSettings,
@@ -278,10 +307,31 @@ class _GoalsRemindersPanelState extends State<GoalsRemindersPanel> {
         return;
       }
 
-      _finish('Цель и расписание напоминаний сохранены.');
+      _finish(
+        goalChanged
+            ? 'Новая дневная цель сохранена и начнёт действовать завтра. До конца сегодняшнего дня главная страница и задания используют прежнюю цель.'
+            : 'Цель и расписание напоминаний сохранены.',
+      );
     } catch (error, stackTrace) {
       debugPrint('Goals settings save error: $error');
       debugPrintStack(stackTrace: stackTrace);
+      if (settingsSaved || goalScheduleAttempted) {
+        try {
+          if (settingsSaved) {
+            await GoalsReminderSettingsStore.instance.save(userId, _initialSettings);
+          }
+          if (goalScheduleAttempted) {
+            await DailyGoalScheduleStore.instance.scheduleGoalChange(
+              userId: userId,
+              previousGoal: settings.dailyStepGoal,
+              newGoal: _initialSettings.dailyStepGoal,
+            );
+          }
+        } catch (restoreError, restoreStackTrace) {
+          debugPrint('Goals settings rollback error: $restoreError');
+          debugPrintStack(stackTrace: restoreStackTrace);
+        }
+      }
       _finish('Не удалось сохранить настройки.', isError: true);
     } finally {
       if (mounted) {
@@ -498,6 +548,15 @@ class _GoalsRemindersPanelState extends State<GoalsRemindersPanel> {
             ],
           ),
           const SizedBox(height: 4),
+          const Text(
+            'Изменение цели вступает в силу на следующий день. До конца сегодняшнего дня главная страница и задания используют текущую цель.',
+            style: TextStyle(
+              color: _secondary,
+              fontSize: 11,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 6),
           SliderTheme(
             data: SliderTheme.of(context).copyWith(
               activeTrackColor: _mint,
@@ -739,7 +798,7 @@ class _GoalsRemindersPanelState extends State<GoalsRemindersPanel> {
           SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Дневная цель влияет на круг прогресса на главном экране. Напоминания приходят только в выбранные дни и по местному времени устройства.',
+              'Новая дневная цель применяется со следующего дня. До смены даты главный экран, серия и задания продолжают использовать прежнюю цель. Напоминания приходят в выбранные дни по местному времени устройства.',
               style: TextStyle(color: _secondary, fontSize: 9, height: 1.4),
             ),
           ),

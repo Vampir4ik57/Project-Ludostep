@@ -8,12 +8,14 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/time/game_clock.dart';
 import '../../../core/network/server_config.dart';
 import '../../developer/developer_screen.dart';
 import '../../onboarding/screens/welcome_screen.dart';
 import '../../profile/widgets/profile_panel.dart';
 import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
+import '../../profile/services/daily_goal_schedule.dart';
 import '../../profile/services/walk_reminder_notification_service.dart';
 import '../../step_tracking/services/step_tracking_service.dart';
 import '../../step_tracking/services/background_step_service.dart';
@@ -121,6 +123,7 @@ class _HomeScreenState extends State<HomeScreen>
   Timer? _operationFeedbackTimer;
 
   int _dailyGoal = GoalsReminderSettings().dailyStepGoal;
+  String? _activeDailyGoalDateKey;
   Future<void>? _dailyGoalReady;
   bool _streakCheckInFlight = false;
   bool _streakDialogOpen = false;
@@ -195,7 +198,16 @@ class _HomeScreenState extends State<HomeScreen>
 
     _stepTimer = Timer.periodic(
       const Duration(minutes: 1),
-      (_) => _loadSteps(),
+      (_) {
+        final todayKey = GameClock.dateKeyAt(DateTime.now());
+        if (_activeDailyGoalDateKey != todayKey) {
+          final goalReload = _loadDailyGoal();
+          _dailyGoalReady = goalReload;
+          unawaited(goalReload.then((_) => _loadSteps()));
+        } else {
+          unawaited(_loadSteps());
+        }
+      },
     );
   }
 
@@ -221,10 +233,12 @@ class _HomeScreenState extends State<HomeScreen>
     {
       _networkActive = true;
       _stepSync.requestSoon();
+      final goalReload = _loadDailyGoal();
+      _dailyGoalReady = goalReload;
+      unawaited(goalReload.then((_) => _refreshNetworkAndSteps()));
       // Do not reset background collection flags on every foreground return.
       // The background task is already registered for this account; enabling
       // it again can create unnecessary repeated setup work.
-      unawaited(_refreshNetworkAndSteps());
       _startStepTimer();
     } else {
       _networkActive = false;
@@ -264,14 +278,60 @@ class _HomeScreenState extends State<HomeScreen>
 
     try
     {
+      await GameClock.initialize();
+      try
+      {
+        if (await ApiClient.instance.verifyOnline(userId))
+        {
+          final gameClock = await ApiClient.instance.getBonusInventory(userId);
+          final serverZone = gameClock['gameZone'];
+          if (serverZone is String && serverZone.trim().isNotEmpty)
+          {
+            await GameClock.configureFromServer(serverZone);
+          }
+        }
+      }
+      catch (clockError, clockStackTrace)
+      {
+        // Offline startup uses the last server-provided zone from secure storage.
+        debugPrint('Game timezone sync unavailable: $clockError');
+        debugPrintStack(stackTrace: clockStackTrace);
+      }
+
       final settings = await GoalsReminderSettingsStore.instance.load(userId);
-      if (!mounted) return;
-      if (_dailyGoal != settings.dailyStepGoal)
+      final schedule = await DailyGoalScheduleStore.instance.loadForToday(
+        userId: userId,
+        configuredGoal: settings.dailyStepGoal,
+      );
+      if (!mounted || ApiClient.instance.currentUser?.id != userId) return;
+
+      if (_dailyGoal != schedule.activeGoal ||
+          _activeDailyGoalDateKey != schedule.dateKey)
       {
         setState(()
         {
-          _dailyGoal = settings.dailyStepGoal;
+          _dailyGoal = schedule.activeGoal;
+          _activeDailyGoalDateKey = schedule.dateKey;
         });
+      }
+      else
+      {
+        _activeDailyGoalDateKey = schedule.dateKey;
+      }
+
+      // На сервер отправляется только цель, которая действует сегодня.
+      // Новое значение из профиля будет применено после смены даты.
+      try
+      {
+        await ApiClient.instance.saveTaskDailyGoal(
+          userId: userId,
+          dailyGoal: schedule.activeGoal,
+        );
+      }
+      catch (goalSyncError, goalSyncStackTrace)
+      {
+        debugPrint('Daily goal sync error: $goalSyncError');
+        debugPrintStack(stackTrace: goalSyncStackTrace);
       }
 
       // Восстанавливаем расписание текущего пользователя после запуска приложения
@@ -540,13 +600,17 @@ class _HomeScreenState extends State<HomeScreen>
       await _logout();
       return;
     }
-    final now = DateTime.now();
-    final historyDate = DailySteps.dateKey(now);
+    final goalsReady = _dailyGoalReady;
+    if (goalsReady != null) await goalsReady;
+    if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
+
+    final now = DateTime.now().toUtc();
+    final historyDate = GameClock.dateKeyAt(now);
     if (_lastStepHistoryDate != historyDate || _lastStepHistoryUser != userId) {
       _streakHistoryReady = false;
     }
     bool isCurrent() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId &&
-        DailySteps.dateKey(DateTime.now()) == DailySteps.dateKey(now);
+        GameClock.dateKeyAt(DateTime.now()) == GameClock.dateKeyAt(now);
     try {
       final cached = await _stepService.cachedToday(userId, now);
       if (!isCurrent()) return;
@@ -562,7 +626,7 @@ class _HomeScreenState extends State<HomeScreen>
       if (!_backgroundChecked && !_configuringBackground) {
         unawaited(_configureBackground(userId));
       }
-      final date = DailySteps.dateKey(now);
+      final date = GameClock.dateKeyAt(now);
       if (_lastStepHistoryDate != date || _lastStepHistoryUser != userId) {
         _streakHistoryReady = false;
         try {
@@ -604,7 +668,7 @@ class _HomeScreenState extends State<HomeScreen>
     _schedulingSync = true;
     try {
       // Initialize the encrypted database before another engine can open it.
-      await _stepService.cachedToday(userId, DateTime.now());
+      await _stepService.cachedToday(userId, DateTime.now().toUtc());
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
       _syncScheduled = await BackgroundStepService.instance.enableSync(userId);
       if (_isLoggingOut && _syncScheduled) {
@@ -624,7 +688,7 @@ class _HomeScreenState extends State<HomeScreen>
     _backgroundChecked = true;
     try {
       // Ensure the encryption key and schema exist before starting another engine.
-      await _stepService.cachedToday(userId, DateTime.now());
+      await _stepService.cachedToday(userId, DateTime.now().toUtc());
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
       _backgroundScheduled = await BackgroundStepService.instance.enable(
         userId, requestPermission: request,
@@ -669,14 +733,13 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   List<_WeeklyChartDay> get _weeklyChartDays {
-    final today = DateTime.now();
-    final todayOnly = DateTime(today.year, today.month, today.day);
+    final todayOnly = GameClock.todayDate();
     final byDate = <String, DailySteps>{
       for (final day in _weeklyStepHistory) day.date: day,
     };
 
     return List<_WeeklyChartDay>.generate(7, (index) {
-      final date = todayOnly.subtract(Duration(days: 6 - index));
+      final date = GameClock.shiftCalendarDate(todayOnly, -(6 - index));
       final key = DailySteps.dateKey(date);
       final stored = byDate[key];
 
@@ -741,7 +804,7 @@ class _HomeScreenState extends State<HomeScreen>
       'сентября', 'октября', 'ноября', 'декабря',
     ];
 
-    final now = DateTime.now();
+    final now = GameClock.now();
     return '${now.day} ${months[now.month - 1]} ${now.year}';
   }
 
@@ -752,7 +815,7 @@ class _HomeScreenState extends State<HomeScreen>
       'июля', 'авг.', 'сен.', 'окт.', 'нояб.', 'дек.',
     ];
 
-    final now = DateTime.now();
+    final now = GameClock.now();
     return '${now.day} ${months[now.month - 1]}';
   }
 
