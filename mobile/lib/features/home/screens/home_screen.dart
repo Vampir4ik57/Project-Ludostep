@@ -365,21 +365,44 @@ class _HomeScreenState extends State<HomeScreen>
       try { await api.recoverConnection(userId); } catch (_) { /* Retry later. */ }
       if (api.currentUser == null && mounted && !_isLoggingOut) await _logout();
     }
-    if (mounted && !_isLoggingOut) setState(() {
-      if (ok) _achievementsRevision++;
-    });
+    if (mounted && !_isLoggingOut) {
+      setState(() {
+        if (ok) _achievementsRevision++;
+      });
+    }
     await _refreshDisplayedResource(userId);
     if (ok && _streakHistoryReady && mounted && !_isLoggingOut &&
         api.currentUser?.id == userId) {
       unawaited(_checkStreak(userId));
     }
     if (ok && mounted && !_isLoggingOut && api.currentUser?.id == userId) {
-      unawaited(AppearancePreferencesStore.instance.refresh(userId).then<void>((_) {},
+      unawaited(
+        AppearancePreferencesStore.instance.refresh(userId).then<void>(
+          (_) {},
           onError: (Object error, StackTrace stack) {
-        debugPrint('Appearance sync failed: ${error.runtimeType}');
-      }));
+            debugPrint('Appearance sync failed: ${error.runtimeType}');
+          },
+        ),
+      );
     }
     return ok;
+  }
+
+  /// Refreshes today's step reading and synchronizes pending step/resource
+  /// changes before the wheel spin or an achievement reward claim.
+  Future<bool> _prepareWheelSpin(int userId) async {
+    if (!mounted || _isLoggingOut ||
+        ApiClient.instance.currentUser?.id != userId) {
+      return false;
+    }
+
+    await _loadSteps();
+    if (!mounted || _isLoggingOut ||
+        ApiClient.instance.currentUser?.id != userId) {
+      return false;
+    }
+
+    return _syncStepsAndResources(userId);
   }
 
   Future<void> _ensureWelcomeGiftShown() {
@@ -483,8 +506,6 @@ class _HomeScreenState extends State<HomeScreen>
       );
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
 
-      if (_selectedIndex == 3) setState(() => _achievementsRevision++);
-      if (_selectedIndex != 2 || ModalRoute.of(context)?.isCurrent != true) return;
       final status = StreakStatus.fromJson(json);
       if (status.requiresRestoreChoice || status.requiresResetNotice) {
         await _showStreakDialog(userId, status);
@@ -511,8 +532,6 @@ class _HomeScreenState extends State<HomeScreen>
       // painted. Wait so the dialog is presented over the normal Home screen.
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
-
-      if (_selectedIndex != 2 || ModalRoute.of(context)?.isCurrent != true) return;
 
       // A user can return after another gap elapsed while an earlier decision
       // was pending. The server may therefore return another prompt after each
@@ -1289,8 +1308,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
     if (index == 2)
     {
-      _stepSync.requestSoon();
-      unawaited(_finishStepRefresh());
+      _loadSteps();
       WidgetsBinding.instance.addPostFrameCallback((_) 
       {
         if (mounted && _scrollController.hasClients)
@@ -2168,7 +2186,8 @@ class _HomeScreenState extends State<HomeScreen>
       case 1:
         final wheelUserId = ApiClient.instance.currentUser?.id;
         page = WheelScreen(
-          prepareSpin: () async => wheelUserId != null && await _prepareWheelSpin(wheelUserId),
+          prepareSpin: () async =>
+              wheelUserId != null && await _prepareWheelSpin(wheelUserId),
           resourceBalance: _resourceBalance,
           onInventoryPressed: () => unawaited(_openInventory()),
           onProfilePressed: () => unawaited(_showProfilePanel()),
@@ -2183,8 +2202,11 @@ class _HomeScreenState extends State<HomeScreen>
       case 3:
         final achievementUserId = ApiClient.instance.currentUser?.id;
         page = achievementUserId == null
-            ? _buildPlaceholderPage(icon: Icons.star_outline_rounded,
-                title: 'Достижения', description: 'Войдите в аккаунт.')
+            ? _buildPlaceholderPage(
+                icon: Icons.star_outline_rounded,
+                title: 'Достижения',
+                description: 'Войдите в аккаунт.',
+              )
             : AchievementsScreen(
                 key: ValueKey('achievements-$achievementUserId'),
                 userId: achievementUserId,
