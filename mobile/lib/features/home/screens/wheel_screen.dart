@@ -892,22 +892,37 @@ class _WheelScreenState extends State<WheelScreen>
   }
 
   Widget _buildHeaderButton({
-    required IconData icon,
+    required Widget icon,
     required String tooltip,
     required VoidCallback onPressed,
   }) {
-    return Material(
-      color: const Color(0xFF104638).withValues(alpha: 0.96),
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onPressed,
-        child: Tooltip(
-          message: tooltip,
-          child: SizedBox(
-            width: 58,
-            height: 58,
-            child: Icon(icon, color: const Color(0xFFB7D3C9), size: 29),
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          onTap: onPressed,
+          customBorder: const CircleBorder(),
+          child: Ink(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: const Color(0xFF17362B),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: const Color(0xFF496858),
+                width: 1.35,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.13),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Center(child: icon),
           ),
         ),
       ),
@@ -977,7 +992,7 @@ class _WheelScreenState extends State<WheelScreen>
             top: 10,
             left: 16,
             child: _buildHeaderButton(
-              icon: Icons.inventory_2_outlined,
+              icon: const _WheelInventoryIcon(),
               tooltip: 'Инвентарь',
               onPressed: widget.onInventoryPressed,
             ),
@@ -986,7 +1001,7 @@ class _WheelScreenState extends State<WheelScreen>
             top: 10,
             right: 16,
             child: _buildHeaderButton(
-              icon: Icons.person_outline_rounded,
+              icon: const _WheelProfileIcon(),
               tooltip: 'Профиль',
               onPressed: widget.onProfilePressed,
             ),
@@ -1377,6 +1392,114 @@ class _WheelScreenState extends State<WheelScreen>
       ],
     );
   }
+}
+
+/// Тот же рисунок рюкзака с замком, что используется на главной странице.
+class _WheelInventoryIcon extends StatelessWidget {
+  const _WheelInventoryIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 31,
+      height: 31,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          const Center(
+            child: Icon(
+              Icons.backpack_outlined,
+              color: Color(0xFFE0EAE4),
+              size: 29,
+            ),
+          ),
+          Positioned(
+            right: -2,
+            bottom: -1,
+            child: Container(
+              width: 15,
+              height: 15,
+              decoration: BoxDecoration(
+                color: const Color(0xFF204A38),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: const Color(0xFF7EDAB3),
+                  width: 1,
+                ),
+              ),
+              child: const Center(
+                child: Icon(
+                  Icons.lock_rounded,
+                  color: Color(0xFFE0EAE4),
+                  size: 9,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Тот же контур профиля, который используется на главной странице.
+class _WheelProfileIcon extends StatelessWidget {
+  const _WheelProfileIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: const Size(30, 30),
+      painter: _WheelProfileIconPainter(),
+    );
+  }
+}
+
+class _WheelProfileIconPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    const color = Color(0xFFE0EAE4);
+
+    final outline = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.3
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawCircle(
+      Offset(size.width * 0.5, size.height * 0.29),
+      size.width * 0.135,
+      outline,
+    );
+
+    final shoulders = Path()
+      ..moveTo(size.width * 0.17, size.height * 0.86)
+      ..lineTo(size.width * 0.17, size.height * 0.78)
+      ..cubicTo(
+        size.width * 0.17,
+        size.height * 0.61,
+        size.width * 0.33,
+        size.height * 0.53,
+        size.width * 0.50,
+        size.height * 0.53,
+      )
+      ..cubicTo(
+        size.width * 0.67,
+        size.height * 0.53,
+        size.width * 0.83,
+        size.height * 0.61,
+        size.width * 0.83,
+        size.height * 0.78,
+      )
+      ..lineTo(size.width * 0.83, size.height * 0.86)
+      ..close();
+
+    canvas.drawPath(shoulders, outline);
+  }
+
+  @override
+  bool shouldRepaint(covariant _WheelProfileIconPainter oldDelegate) => false;
 }
 
 class _WheelPrizeCategory {
