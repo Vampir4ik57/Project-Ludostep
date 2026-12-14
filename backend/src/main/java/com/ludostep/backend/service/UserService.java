@@ -24,15 +24,18 @@ public class UserService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final WelcomeGiftService welcomeGifts;
+    private final RouteService routes;
 
     public UserService(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
-            WelcomeGiftService welcomeGifts
+            WelcomeGiftService welcomeGifts,
+            RouteService routes
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.welcomeGifts = welcomeGifts;
+        this.routes = routes;
     }
 
     public Optional<User> findById(Long id) {
@@ -84,6 +87,7 @@ public class UserService {
         // The user row and gift are part of the same transaction. The unique
         // welcome_gifts.user_id key prevents a repeated grant.
         welcomeGifts.grantToNewUser(saved.getId());
+        routes.reconcile(saved.getId());
         return saved;
     }
 
@@ -157,6 +161,7 @@ public class UserService {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid email/username or password");
         }
 
+        routes.reconcile(user.getId());
         user.setDateLastLogin(Instant.now());
         return userRepository.save(user);
     }

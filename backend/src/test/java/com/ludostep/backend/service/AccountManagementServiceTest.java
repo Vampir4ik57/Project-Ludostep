@@ -23,6 +23,7 @@ class AccountManagementServiceTest {
 
     @Mock UserRepository userRepository;
     @Mock PasswordEncoder passwordEncoder;
+    @Mock RouteService routes;
     @InjectMocks UserService userService;
 
     @Test

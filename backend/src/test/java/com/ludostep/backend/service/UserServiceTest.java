@@ -32,6 +32,7 @@ class UserServiceTest {
     @Mock
     private WelcomeGiftService welcomeGiftService;
 
+    @Mock RouteService routes;
     @InjectMocks
     private UserService userService;
 
@@ -96,6 +97,7 @@ class UserServiceTest {
         assertEquals("test@example.com", result.getEmail());
         assertEquals("bcrypt-hash", result.getPasswordHash());
         verify(welcomeGiftService).grantToNewUser(42L);
+        verify(routes).reconcile(42L);
 
         verify(passwordEncoder).encode("password123");
         verify(userRepository).saveAndFlush(any(User.class));
@@ -153,6 +155,7 @@ class UserServiceTest {
     @Test
     void login_successUpdatesTimestamp() {
         User user = new User();
+        ReflectionTestUtils.setField(user, "id", 42L);
         user.setPasswordHash("hash");
         when(userRepository.findByEmail("test@example.com")).thenReturn(Optional.of(user));
         when(passwordEncoder.matches("password123", "hash")).thenReturn(true);

@@ -91,15 +91,16 @@ class UserIntegrationTest {
         org.junit.jupiter.api.Assertions.assertNotEquals("password123", user.getPasswordHash());
         String url = "/api/users/" + id + "/parameters";
         mockMvc.perform(get(url)).andExpect(status().isUnauthorized());
-        var session = (org.springframework.mock.web.MockHttpSession) mockMvc.perform(post("/api/users/login")
+        var session = mockMvc.perform(post("/api/users/login")
                 .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"email":"lifecycle@example.com","password":"password123"}
                         """))
-                .andExpect(status().isOk()).andReturn().getRequest().getSession(false);
-        org.junit.jupiter.api.Assertions.assertNotNull(session);
-        mockMvc.perform(get(url).session(session)).andExpect(status().isOk());
+                .andExpect(status().isOk()).andReturn().getResponse().getCookie("JSESSIONID");
+        org.junit.jupiter.api.Assertions.assertNotNull(session, "Login must return JSESSIONID");
+        org.junit.jupiter.api.Assertions.assertFalse(session.getValue().isBlank());
+        mockMvc.perform(get(url).cookie(session)).andExpect(status().isOk());
         String first = """
                 {"heightCm":180.5,"weightKg":75.25,"birthDate":"2000-01-01","gender":"Мужской"}
                 """;
@@ -108,7 +109,7 @@ class UserIntegrationTest {
                 """;
         long count = userRepository.count();
         for (String body : java.util.List.of(first, second)) {
-            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(url).session(session)
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(url).cookie(session)
                     .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
                     .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk());
         }
@@ -120,20 +121,21 @@ class UserIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals("Женский", saved.getGender());
         org.junit.jupiter.api.Assertions.assertNotNull(saved.getDateLastLogin());
         org.junit.jupiter.api.Assertions.assertEquals(count, userRepository.count());
-        mockMvc.perform(get(url).session(session)).andExpect(status().isOk())
+        mockMvc.perform(get(url).cookie(session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.gender").value("Женский"));
         User other = new User(); other.setUsername("other-lifecycle"); other.setDisplayName("OtherLifecycle"); other.setEmail("other-lifecycle@example.com"); other.setPasswordHash("hash");
         Long otherId = userRepository.saveAndFlush(other).getId();
         String otherUrl = "/api/users/" + otherId + "/parameters";
-        mockMvc.perform(get(otherUrl).session(session)).andExpect(status().isForbidden());
-        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(otherUrl).session(session)
+        mockMvc.perform(get(otherUrl).cookie(session)).andExpect(status().isForbidden());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(otherUrl).cookie(session)
                 .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
                 .contentType(MediaType.APPLICATION_JSON).content(first)).andExpect(status().isForbidden());
-        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(url).session(session)
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(url).cookie(session)
                 .contentType(MediaType.APPLICATION_JSON).content(first)).andExpect(status().isForbidden());
-        mockMvc.perform(post("/api/users/logout").session(session)
+        mockMvc.perform(post("/api/users/logout").cookie(session)
                 .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
                 .andExpect(status().isNoContent());
+        mockMvc.perform(get(url).cookie(session)).andExpect(status().isUnauthorized());
         mockMvc.perform(get(url)).andExpect(status().isUnauthorized());
     }
 }

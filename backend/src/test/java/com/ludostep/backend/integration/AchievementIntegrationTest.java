@@ -39,6 +39,7 @@ class AchievementIntegrationTest {
 
     private long account() {
         User user = new User();
+        user.setUsername("test-" + UUID.randomUUID());
         user.setDisplayName("Achievement test");
         user.setEmail(UUID.randomUUID() + "@example.com");
         user.setPasswordHash("test-hash");
