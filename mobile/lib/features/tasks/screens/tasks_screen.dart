@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/time/game_clock.dart';
 
-import '../../profile/widgets/profile_background_painter.dart';
+import '../../routes/models/route_snapshot.dart';
+import '../../routes/services/route_service.dart';
 import '../../step_tracking/models/daily_steps.dart';
 import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/services/step_sync_runtime.dart';
@@ -18,8 +21,12 @@ class TasksScreen extends StatefulWidget {
     required this.stepsToday,
     required this.dailyGoal,
     required this.resourceBalance,
+    required this.routeSyncRevision,
+    required this.routeLocalRevision,
+    required this.online,
     required this.onInventoryPressed,
     required this.onProfilePressed,
+    required this.onOpenRoutesPressed,
     required this.onRewardsUpdated,
   });
 
@@ -27,8 +34,12 @@ class TasksScreen extends StatefulWidget {
   final int stepsToday;
   final int dailyGoal;
   final int? resourceBalance;
+  final int routeSyncRevision;
+  final int routeLocalRevision;
+  final bool online;
   final VoidCallback onInventoryPressed;
   final VoidCallback onProfilePressed;
+  final VoidCallback onOpenRoutesPressed;
   final Future<void> Function() onRewardsUpdated;
 
   @override
@@ -42,14 +53,18 @@ class _TasksScreenState extends State<TasksScreen> {
   static const double _dailyRouteGoal = 1;
   static const int _activeMinutesGoal = 20;
   static const int _consistencyGoal = 4;
-  static const double _journeyDistanceGoal = 112;
 
   List<DailySteps> _history = const [];
+  RouteState? _mainQuestState;
   BonusInventory? _inventory;
   bool _isLoadingHistory = true;
   bool _isLoadingWallet = true;
+  bool _isLoadingMainQuest = true;
+  bool _mainQuestStale = true;
   String? _historyError;
+  String? _mainQuestError;
   int _historyRequest = 0;
+  int _mainQuestRequest = 0;
   int _walletRequest = 0;
   int _claimsRequest = 0;
   final Set<String> _claimedTaskIds = <String>{};
@@ -62,6 +77,7 @@ class _TasksScreenState extends State<TasksScreen> {
     super.initState();
     _reloadHistory();
     _loadWallet();
+    unawaited(_refreshMainQuest(network: true));
   }
 
   @override
@@ -70,18 +86,96 @@ class _TasksScreenState extends State<TasksScreen> {
     if (widget.userId != oldWidget.userId) {
       setState(() {
         _history = const [];
+        _mainQuestState = null;
         _inventory = null;
         _claimedTaskIds.clear();
         _claimingTaskIds.clear();
         _isLoadingHistory = true;
         _isLoadingWallet = true;
+        _isLoadingMainQuest = true;
+        _mainQuestStale = true;
+        _mainQuestError = null;
         _isLoadingClaims = true;
       });
       _reloadHistory();
       _loadWallet();
+      unawaited(_refreshMainQuest(network: true));
     } else if (widget.stepsToday != oldWidget.stepsToday ||
         widget.dailyGoal != oldWidget.dailyGoal) {
       _reloadHistory();
+    }
+
+    final routeNetworkChanged =
+        widget.routeSyncRevision != oldWidget.routeSyncRevision ||
+        widget.online != oldWidget.online;
+    final routeLocalChanged =
+        widget.routeLocalRevision != oldWidget.routeLocalRevision;
+    if (widget.userId == oldWidget.userId &&
+        (routeNetworkChanged || routeLocalChanged)) {
+      unawaited(_refreshMainQuest(
+        network: routeNetworkChanged && widget.online,
+      ));
+    }
+  }
+
+  Future<void> _refreshMainQuest({required bool network}) async {
+    final userId = widget.userId;
+    final request = ++_mainQuestRequest;
+    bool isCurrent() => mounted &&
+        request == _mainQuestRequest &&
+        widget.userId == userId &&
+        ApiClient.instance.currentUser?.id == userId;
+
+    if (network || _mainQuestState == null) {
+      setState(() {
+        _isLoadingMainQuest = true;
+        if (network) _mainQuestError = null;
+      });
+    }
+
+    try {
+      final cached = await RouteService.instance.cached(userId);
+      if (!isCurrent()) return;
+      if (cached != null) {
+        setState(() {
+          _mainQuestState = cached;
+          _mainQuestError = null;
+        });
+      }
+
+      if (network && widget.online) {
+        final fresh = await RouteService.instance.refresh(userId);
+        if (!isCurrent()) return;
+        setState(() {
+          _mainQuestState = fresh;
+          _mainQuestStale = false;
+          _mainQuestError = null;
+        });
+      } else if (isCurrent()) {
+        setState(() {
+          if (!widget.online && cached != null) _mainQuestStale = true;
+          if (cached == null && _mainQuestState == null) {
+            _mainQuestError = widget.online
+                ? 'Основной квест ещё не загружен. Подключитесь к серверу и обновите данные.'
+                : 'Для первой загрузки основного квеста необходимо подключение к серверу.';
+          }
+        });
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Tasks main quest loading error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (isCurrent()) {
+        setState(() {
+          _mainQuestStale = true;
+          _mainQuestError = _mainQuestState == null
+              ? 'Не удалось загрузить основной квест.'
+              : 'Не удалось обновить основной квест. Показан сохранённый прогресс.';
+        });
+      }
+    } finally {
+      if (isCurrent() && _isLoadingMainQuest) {
+        setState(() => _isLoadingMainQuest = false);
+      }
     }
   }
 
@@ -451,22 +545,12 @@ class _TasksScreenState extends State<TasksScreen> {
     return completed;
   }
 
-  int get _lifetimeSteps {
-    final todaySteps = _effectiveTodaySteps;
-    return _history
-            .where((day) => day.date != _todayKey)
-            .fold<int>(0, (total, day) => total + day.count) +
-        todaySteps;
-  }
-
   double get _todayDistance => _effectiveTodaySteps * _stepLengthCm / 100000;
 
   int get _estimatedActiveMinutes =>
       (_effectiveTodaySteps / _activeStepsPerMinute).round();
 
   double get _weeklyDistance => _weeklySteps * _stepLengthCm / 100000;
-
-  double get _journeyDistance => _lifetimeSteps * _stepLengthCm / 100000;
 
   Widget _buildTopBar() {
     return Padding(
@@ -689,13 +773,175 @@ class _TasksScreenState extends State<TasksScreen> {
         color: _TaskColors.border,
       );
 
+  /// Показывает три контрольные точки относительно текущего прогресса:
+  /// последнюю пройденную, ближайшую следующую и точку после неё.
+  /// Если квест уже завершён, оставляет на экране последние три пройденные
+  /// точки. Список [points] уже отсортирован по pointOrder в RouteSnapshot.
+  List<JourneyPoint> _mainQuestMilestones(
+    List<JourneyPoint> points,
+    RouteProjection projection,
+  ) {
+    if (points.isEmpty) return const [];
+
+    var previousReachedIndex = -1;
+    var nextUpcomingIndex = -1;
+
+    for (var index = 0; index < points.length; index++) {
+      if (projection.reached(points[index])) {
+        previousReachedIndex = index;
+      } else if (nextUpcomingIndex == -1) {
+        nextUpcomingIndex = index;
+      }
+    }
+
+    // Маршрут завершён: показываем последние три контрольные точки.
+    if (nextUpcomingIndex == -1) {
+      final start = points.length > 3 ? points.length - 3 : 0;
+      return points.sublist(start);
+    }
+
+    final result = <JourneyPoint>[];
+
+    // Последняя пройденная точка.
+    if (previousReachedIndex >= 0) {
+      result.add(points[previousReachedIndex]);
+    }
+
+    // Ближайшая следующая точка и ещё одна после неё.
+    result.add(points[nextUpcomingIndex]);
+    if (nextUpcomingIndex + 1 < points.length) {
+      result.add(points[nextUpcomingIndex + 1]);
+    }
+
+    // В начале маршрута, если ещё нет пройденных точек, показываем
+    // ближайшие доступные этапы, не помечая их как пройденные.
+    if (result.length < 3 && previousReachedIndex == -1) {
+      final followingIndex = nextUpcomingIndex + 2;
+      if (followingIndex < points.length) {
+        result.add(points[followingIndex]);
+      }
+    }
+
+    return result;
+  }
+
+  Widget _buildJourneyLoadingCard() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _TaskColors.section,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: _TaskColors.border.withValues(alpha: 0.9)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'ОСНОВНОЙ КВЕСТ',
+            style: TextStyle(
+              color: _TaskColors.mintBright,
+              fontSize: 9,
+              letterSpacing: 0.8,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            _isLoadingMainQuest
+                ? 'Загружаем твой маршрут…'
+                : _mainQuestError ?? 'Основной квест пока недоступен.',
+            style: const TextStyle(
+              color: _TaskColors.secondary,
+              fontSize: 11,
+              height: 1.4,
+            ),
+          ),
+          if (_isLoadingMainQuest) ...[
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(
+              minHeight: 4,
+              color: _TaskColors.mint,
+              backgroundColor: _TaskColors.track,
+            ),
+          ] else ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => unawaited(_refreshMainQuest(network: true)),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Обновить'),
+                style: TextButton.styleFrom(foregroundColor: _TaskColors.mintBright),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildJourneyCard() {
-    final distance = _journeyDistance;
-    final cappedDistance = distance.clamp(0.0, _journeyDistanceGoal).toDouble();
-    final progress = cappedDistance / _journeyDistanceGoal;
-    final firstStageComplete = distance >= 48;
-    final secondStageComplete = distance >= _journeyDistanceGoal;
-    final secondStageProgress = (distance - 48).clamp(0.0, 64.0).toDouble();
+    final state = _mainQuestState;
+    if (state == null) return _buildJourneyLoadingCard();
+
+    final projection = state.projection;
+    final route = projection.route;
+    final points = state.snapshot.pointsFor(route.id);
+    if (points.isEmpty) return _buildJourneyLoadingCard();
+
+    final milestones = _mainQuestMilestones(points, projection);
+    final progressDistance = projection.distance
+        .clamp(0.0, route.totalDistance)
+        .toDouble();
+    final progress = (progressDistance / route.totalDistance)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final visitedCount = points.where(projection.reached).length;
+    final nextMilestoneIndex = milestones.indexWhere(
+      (point) => !projection.reached(point),
+    );
+
+    JourneyPoint? nextPoint;
+    for (final point in points) {
+      if (!projection.reached(point)) {
+        nextPoint = point;
+        break;
+      }
+    }
+
+    final coverPath = route.coverImageUrl != null &&
+            route.coverImageUrl!.startsWith('assets/')
+        ? route.coverImageUrl!
+        : 'assets/routes/mount_doom.png';
+
+    String milestoneDescription(int index, JourneyPoint point) {
+      if (projection.reached(point)) {
+        return point.confirmed
+            ? 'Посещено · ${_formatDecimal(point.distanceFromStart)} км'
+            : 'Достигнуто предварительно · ожидается синхронизация';
+      }
+      if (index == nextMilestoneIndex) {
+        final remaining = (point.distanceFromStart - progressDistance)
+            .clamp(0.0, route.totalDistance)
+            .toDouble();
+        return 'Следующая цель · осталось ${_formatDecimal(remaining)} км';
+      }
+      return 'Впереди · ${_formatDecimal(point.distanceFromStart)} км от начала';
+    }
+
+    _JourneyStageState milestoneState(int index, JourneyPoint point) {
+      if (projection.reached(point)) return _JourneyStageState.completed;
+      if (index == nextMilestoneIndex) return _JourneyStageState.active;
+      return _JourneyStageState.locked;
+    }
+
+    final progressNote = projection.selectionUncertain
+        ? 'Выбор маршрута ещё не подтверждён сервером. Пока показываем последний надёжный прогресс.'
+        : _mainQuestStale
+            ? 'Показан сохранённый прогресс. При подключении он будет сверён с сервером.'
+            : projection.provisional
+                ? 'Предварительный прогресс включает ещё не синхронизированные шаги.'
+                : 'Прогресс основного квеста обновляется по твоим шагам.';
 
     return Container(
       padding: const EdgeInsets.all(10),
@@ -710,13 +956,18 @@ class _TasksScreenState extends State<TasksScreen> {
           ClipRRect(
             borderRadius: BorderRadius.circular(15),
             child: SizedBox(
-              height: 126,
+              height: 132,
               width: double.infinity,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  const CustomPaint(
-                    painter: ProfileBackgroundPainter(styleId: 'mountain_dawn'),
+                  Image.asset(
+                    coverPath,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Image.asset(
+                      'assets/routes/location_placeholder.png',
+                      fit: BoxFit.cover,
+                    ),
                   ),
                   const DecoratedBox(
                     decoration: BoxDecoration(
@@ -724,9 +975,9 @@ class _TasksScreenState extends State<TasksScreen> {
                         begin: Alignment.centerLeft,
                         end: Alignment.centerRight,
                         colors: [
-                          Color(0xD9071713),
-                          Color(0x8A071713),
-                          Color(0x17071713),
+                          Color(0xE6071713),
+                          Color(0xA6071713),
+                          Color(0x16071713),
                         ],
                       ),
                     ),
@@ -736,33 +987,43 @@ class _TasksScreenState extends State<TasksScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.end,
-                      children: const [
+                      children: [
                         Text(
-                          'ГЛАВА III · ТУМАННЫЕ ЗЕМЛИ',
-                          style: TextStyle(
+                          route.completed
+                              ? 'ОСНОВНОЙ КВЕСТ · ЗАВЕРШЁН'
+                              : 'ОСНОВНОЙ КВЕСТ',
+                          style: const TextStyle(
                             color: _TaskColors.mintBright,
                             fontSize: 9,
-                            letterSpacing: 0.7,
-                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                        SizedBox(height: 8),
+                        const SizedBox(height: 7),
                         Text(
-                          'Путь к Роковой горе',
-                          style: TextStyle(
+                          route.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
                             color: Colors.white,
                             fontSize: 19,
-                            fontWeight: FontWeight.w700,
+                            height: 1.1,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                        SizedBox(height: 4),
-                        Text(
-                          'Через туманные земли к подножию древней горы',
-                          style: TextStyle(
-                            color: Color(0xFFD4E0D9),
-                            fontSize: 10,
+                        if (route.description?.trim().isNotEmpty == true) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            route.description!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFFD4E0D9),
+                              fontSize: 10,
+                              height: 1.25,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -772,7 +1033,7 @@ class _TasksScreenState extends State<TasksScreen> {
           ),
           const SizedBox(height: 14),
           const Text(
-            'Общий прогресс путешествия',
+            'Прогресс основного квеста',
             style: TextStyle(color: _TaskColors.secondary, fontSize: 10),
           ),
           const SizedBox(height: 5),
@@ -781,7 +1042,7 @@ class _TasksScreenState extends State<TasksScreen> {
             children: [
               Expanded(
                 child: Text(
-                  '${_formatDecimal(cappedDistance)} / 112 км',
+                  '${_formatDecimal(progressDistance)} / ${_formatInteger(route.totalDistance.round())} км',
                   style: const TextStyle(
                     color: _TaskColors.text,
                     fontSize: 17,
@@ -801,9 +1062,14 @@ class _TasksScreenState extends State<TasksScreen> {
           ),
           const SizedBox(height: 9),
           _TaskProgressBar(value: progress, height: 7),
-          const SizedBox(height: 18),
+          const SizedBox(height: 6),
+          Text(
+            'Посещено точек: $visitedCount из ${points.length}',
+            style: const TextStyle(color: _TaskColors.muted, fontSize: 10),
+          ),
+          const SizedBox(height: 15),
           const Text(
-            'ЭТАПЫ ПУТИ',
+            'КЛЮЧЕВЫЕ ТОЧКИ ПУТИ',
             style: TextStyle(
               color: _TaskColors.secondary,
               fontSize: 9,
@@ -811,40 +1077,15 @@ class _TasksScreenState extends State<TasksScreen> {
               fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 11),
-          _JourneyStage(
-            title: 'Покинуть Зеленолесье',
-            description: firstStageComplete
-                ? 'Пройдено · 48 км'
-                : 'В процессе · ${_formatDecimal(cappedDistance.clamp(0.0, 48.0).toDouble())} / 48 км',
-            state: firstStageComplete
-                ? _JourneyStageState.completed
-                : _JourneyStageState.active,
-          ),
-          _JourneyStage(
-            title: 'Пересечь Туманные земли',
-            description: secondStageComplete
-                ? 'Пройдено · 64 км'
-                : firstStageComplete
-                    ? 'В процессе · ${_formatDecimal(secondStageProgress)} / 64 км'
-                    : 'Впереди · 64 км',
-            state: secondStageComplete
-                ? _JourneyStageState.completed
-                : firstStageComplete
-                    ? _JourneyStageState.active
-                    : _JourneyStageState.locked,
-          ),
-          _JourneyStage(
-            title: 'Достичь подножия горы',
-            description: secondStageComplete
-                ? 'Пройдено · 112 км'
-                : 'Впереди · 112 км',
-            state: secondStageComplete
-                ? _JourneyStageState.completed
-                : _JourneyStageState.locked,
-            isLast: true,
-          ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          for (var index = 0; index < milestones.length; index++)
+            _JourneyStage(
+              title: milestones[index].name,
+              description: milestoneDescription(index, milestones[index]),
+              state: milestoneState(index, milestones[index]),
+              isLast: index == milestones.length - 1,
+            ),
+          const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
             decoration: BoxDecoration(
@@ -856,13 +1097,17 @@ class _TasksScreenState extends State<TasksScreen> {
             ),
             child: Row(
               children: [
-                const _TreasureChestIcon(size: 30),
+                const Icon(
+                  Icons.near_me_rounded,
+                  color: _TaskColors.mintBright,
+                  size: 27,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    secondStageComplete
-                        ? 'Глава пройдена. Следующая экспедиция скоро откроется.'
-                        : 'Следующая контрольная точка: новая локация и сундук путешественника',
+                    nextPoint == null
+                        ? 'Все контрольные точки пройдены. Основной квест завершён.'
+                        : 'Следующая остановка: ${nextPoint.name}. Осталось ${_formatDecimal((nextPoint.distanceFromStart - progressDistance).clamp(0.0, route.totalDistance).toDouble())} км.',
                     style: const TextStyle(
                       color: _TaskColors.secondary,
                       fontSize: 10,
@@ -874,10 +1119,23 @@ class _TasksScreenState extends State<TasksScreen> {
             ),
           ),
           const SizedBox(height: 9),
-          _TaskInfoCallout(
-            message: _historyError != null
-                ? 'Маршрут рассчитан по сохранённой истории шагов. $_historyError'
-                : 'Дистанция строится по дневным итогам, сохранённым на этом устройстве.',
+          _TaskInfoCallout(message: progressNote),
+          if (_mainQuestError != null) ...[
+            const SizedBox(height: 6),
+            _TaskInfoCallout(message: _mainQuestError!),
+          ],
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: widget.onOpenRoutesPressed,
+              icon: const Icon(Icons.map_outlined, size: 17),
+              label: const Text('Открыть карту путешествия'),
+              style: TextButton.styleFrom(
+                foregroundColor: _TaskColors.mintBright,
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
           ),
         ],
       ),
@@ -1127,14 +1385,6 @@ class _TaskInfoCallout extends StatelessWidget {
       ),
     );
   }
-}
-
-class _TreasureChestIcon extends StatelessWidget {
-  const _TreasureChestIcon({this.size = 30});
-  final double size;
-  @override
-  Widget build(BuildContext context) => Image.asset('assets/shared/reward_chest.png',
-    width: size, height: size, fit: BoxFit.contain);
 }
 
 class _TaskSection extends StatelessWidget {

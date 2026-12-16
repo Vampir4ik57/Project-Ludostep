@@ -23,6 +23,8 @@ import '../../step_tracking/services/step_sync_service.dart';
 import '../../step_tracking/services/step_sync_runtime.dart';
 import '../../step_tracking/repositories/step_sync_repository.dart';
 import '../../routes/screens/routes_screen.dart';
+import '../../routes/models/route_snapshot.dart';
+import '../../routes/services/route_service.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/repositories/step_attribution_repository.dart';
@@ -82,6 +84,10 @@ class _HomeScreenState extends State<HomeScreen>
   int _achievementsRevision = 0;
   int _routeSyncRevision = 0;
   int _routeLocalRevision = 0;
+  RouteState? _mainQuestState;
+  bool _isLoadingMainQuest = true;
+  bool _mainQuestStale = true;
+  String? _mainQuestError;
   bool _isWheelInteractionLocked = false;
 
   final ScrollController _scrollController = ScrollController(
@@ -155,6 +161,7 @@ class _HomeScreenState extends State<HomeScreen>
     unawaited(_refreshNetworkAndSteps());
     _loadAppSettings();
     _startStepTimer();
+    unawaited(_refreshMainQuest(network: true));
   }
 
   void _onNetworkChanged(List<ConnectivityResult> results) {
@@ -164,6 +171,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (!online) {
       ApiClient.instance.networkLost();
       setState(() {});
+    } else {
+      unawaited(_refreshMainQuest(network: true));
     }
     if (_stepSync.networkChanged(online)) {
       unawaited(_finishStepRefresh());
@@ -195,6 +204,81 @@ class _HomeScreenState extends State<HomeScreen>
     final subscription = _networkSubscription;
     _networkSubscription = null;
     if (subscription != null) unawaited(subscription.cancel());
+  }
+
+  Future<void> _refreshMainQuest({required bool network}) async {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null || _isLoggingOut) {
+      if (mounted) {
+        setState(() {
+          _mainQuestState = null;
+          _isLoadingMainQuest = false;
+          _mainQuestStale = true;
+          _mainQuestError = 'Войдите в аккаунт, чтобы видеть основной квест.';
+        });
+      }
+      return;
+    }
+
+    bool isCurrent() => mounted &&
+        !_isLoggingOut &&
+        ApiClient.instance.currentUser?.id == userId;
+
+    if (network || _mainQuestState == null) {
+      setState(() {
+        _isLoadingMainQuest = true;
+        if (network) _mainQuestError = null;
+      });
+    }
+
+    try {
+      final cached = await RouteService.instance.cached(userId);
+      if (!isCurrent()) return;
+      if (cached != null) {
+        setState(() {
+          _mainQuestState = cached;
+          _mainQuestError = null;
+        });
+      }
+
+      final canRefreshFromServer = network &&
+          ApiClient.instance.connection == SessionConnection.online;
+      if (canRefreshFromServer) {
+        final fresh = await RouteService.instance.refresh(userId);
+        if (!isCurrent()) return;
+        setState(() {
+          _mainQuestState = fresh;
+          _mainQuestStale = false;
+          _mainQuestError = null;
+        });
+      } else if (isCurrent()) {
+        setState(() {
+          if (ApiClient.instance.connection != SessionConnection.online) {
+            _mainQuestStale = true;
+          }
+          if (cached == null && _mainQuestState == null) {
+            _mainQuestError = ApiClient.instance.connection == SessionConnection.online
+                ? 'Основной квест ещё не загружен. Обновите данные.'
+                : 'Для первой загрузки основного квеста необходимо подключение к серверу.';
+          }
+        });
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Home main quest loading error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (isCurrent()) {
+        setState(() {
+          _mainQuestStale = true;
+          _mainQuestError = _mainQuestState == null
+              ? 'Не удалось загрузить основной квест.'
+              : 'Не удалось обновить маршрут. Показан сохранённый прогресс.';
+        });
+      }
+    } finally {
+      if (isCurrent()) {
+        setState(() => _isLoadingMainQuest = false);
+      }
+    }
   }
 
   void _startStepTimer() {
@@ -240,6 +324,7 @@ class _HomeScreenState extends State<HomeScreen>
       final goalReload = _loadDailyGoal();
       _dailyGoalReady = goalReload;
       unawaited(goalReload.then((_) => _refreshNetworkAndSteps()));
+      unawaited(_refreshMainQuest(network: true));
       // Do not reset background collection flags on every foreground return.
       // The background task is already registered for this account; enabling
       // it again can create unnecessary repeated setup work.
@@ -412,6 +497,7 @@ class _HomeScreenState extends State<HomeScreen>
         // Even a partial upload can have changed route progress.
         _routeSyncRevision++;
       });
+      unawaited(_refreshMainQuest(network: ok));
     }
     await _refreshDisplayedResource(userId);
     if (ok && _streakHistoryReady && mounted && !_isLoggingOut &&
@@ -666,7 +752,10 @@ class _HomeScreenState extends State<HomeScreen>
         setState(() { _stepsError = 'Данные не обновлены'; });
       }
     } finally {
-      if (mounted) setState(() { _isLoadingSteps = false; _routeLocalRevision++; });
+      if (mounted) {
+        setState(() { _isLoadingSteps = false; _routeLocalRevision++; });
+        unawaited(_refreshMainQuest(network: false));
+      }
       if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
         await _refreshDisplayedResource(userId);
         if (mounted && !_isLoggingOut && _networkActive) {
@@ -1275,6 +1364,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
     if (index == 2)
     {
+      unawaited(_refreshMainQuest(network: false));
       _loadSteps();
       WidgetsBinding.instance.addPostFrameCallback((_) 
       {
@@ -1559,9 +1649,23 @@ class _HomeScreenState extends State<HomeScreen>
   // MAIN QUEST
   // ==========================================
 
-  Widget _buildMainQuest()
-  {
+  String _formatMainQuestDistance(double value) {
+    final rounded = value == value.roundToDouble();
+    return value.toStringAsFixed(rounded ? 0 : 1).replaceAll('.', ',');
+  }
+
+  String _mainQuestCover(Journey route) {
+    final cover = route.coverImageUrl;
+    if (cover != null && cover.startsWith('assets/')) return cover;
+    if (route.code == 'hobbiton_to_mount_doom') {
+      return 'assets/routes/mount_doom.png';
+    }
+    return 'assets/routes/location_placeholder.png';
+  }
+
+  Widget _buildMainQuestLoadingCard() {
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: _HomeColors.surface,
@@ -1570,160 +1674,318 @@ class _HomeScreenState extends State<HomeScreen>
           color: _HomeColors.border.withValues(alpha: 0.75),
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Row(
-            children: [
-              Container(
-                width: 56,
-                height: 56,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(
-                    color: const Color(0xFF526B55),
-                  ),
-                ),
-                child: const CustomPaint(
-                  painter: _QuestArtworkPainter(),
-                ),
-              ),
-              const SizedBox(width: 11),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Основная цель',
-                      style: TextStyle(
-                        color: _HomeColors.text,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    SizedBox(height: 4),
-                    Text(
-                      'Путь к Роковой горе',
-                      style: TextStyle(
-                        color: _HomeColors.secondary,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF73512F),
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: const Text(
-                  'Глава III',
-                  style: TextStyle(
-                    color: Color(0xFFFFE1B7),
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 15),
-          const Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                '72 / 112 км',
-                style: TextStyle(
-                  color: _HomeColors.secondary,
-                  fontSize: 11,
-                ),
-              ),
-              Text(
-                '64%',
-                style: TextStyle(
-                  color: _HomeColors.mintBright,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 9),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: const LinearProgressIndicator(
-              value: 0.64,
-              minHeight: 7,
-              backgroundColor: _HomeColors.track,
-              valueColor: AlwaysStoppedAnimation<Color>(
-                _HomeColors.mint,
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: List.generate(
-              10,
-              (index)
-              {
-                final isCompleted = index < 6;
-                return Expanded(
-                  child: Container(
-                    height: 8,
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    decoration: BoxDecoration(
-                      color: isCompleted
-                          ? _HomeColors.mint
-                          : _HomeColors.track,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 10,
-              vertical: 9,
-            ),
+            width: 58,
+            height: 58,
             decoration: BoxDecoration(
               color: _HomeColors.surfaceDark,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
             ),
-            child: const Row(
+            child: const Icon(
+              Icons.explore_outlined,
+              color: _HomeColors.mint,
+              size: 28,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  Icons.inventory_2_outlined,
-                  color: _HomeColors.mint,
-                  size: 17,
-                ),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Следующая контрольная точка впереди',
-                    style: TextStyle(
-                      color: _HomeColors.secondary,
-                      fontSize: 10,
-                    ),
+                const Text(
+                  'ОСНОВНОЙ КВЕСТ',
+                  style: TextStyle(
+                    color: _HomeColors.mintBright,
+                    fontSize: 9,
+                    letterSpacing: 0.8,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: _HomeColors.muted,
-                  size: 18,
+                const SizedBox(height: 5),
+                Text(
+                  _isLoadingMainQuest
+                      ? 'Загружаем твоё путешествие…'
+                      : _mainQuestError ?? 'Основной квест пока недоступен.',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _HomeColors.secondary,
+                    fontSize: 11,
+                    height: 1.35,
+                  ),
                 ),
+                if (_isLoadingMainQuest) ...[
+                  const SizedBox(height: 9),
+                  const LinearProgressIndicator(
+                    minHeight: 3,
+                    color: _HomeColors.mint,
+                    backgroundColor: _HomeColors.track,
+                  ),
+                ] else ...[
+                  const SizedBox(height: 3),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () => unawaited(_refreshMainQuest(network: true)),
+                      style: TextButton.styleFrom(
+                        foregroundColor: _HomeColors.mintBright,
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(0, 28),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('Обновить'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildMainQuest() {
+    final state = _mainQuestState;
+    if (state == null) return _buildMainQuestLoadingCard();
+
+    final projection = state.projection;
+    final route = projection.route;
+    final points = state.snapshot.pointsFor(route.id);
+    final distance = projection.distance
+        .clamp(0.0, route.totalDistance)
+        .toDouble();
+    final progress = route.totalDistance <= 0
+        ? 1.0
+        : (distance / route.totalDistance).clamp(0.0, 1.0).toDouble();
+    final visitedCount = points.where(projection.reached).length;
+
+    JourneyPoint? nextPoint;
+    for (final point in points) {
+      if (!projection.reached(point)) {
+        nextPoint = point;
+        break;
+      }
+    }
+    final remaining = nextPoint == null
+        ? 0.0
+        : (nextPoint.distanceFromStart - distance)
+            .clamp(0.0, route.totalDistance)
+            .toDouble();
+    final coverPath = _mainQuestCover(route);
+    final statusText = route.completed
+        ? 'ПУТЕШЕСТВИЕ ЗАВЕРШЕНО'
+        : 'ОСНОВНОЙ КВЕСТ';
+    final progressHint = projection.selectionUncertain
+        ? 'Выбор путешествия ещё подтверждается сервером.'
+        : projection.provisional
+            ? 'Включены шаги, ожидающие синхронизации.'
+            : _mainQuestStale
+                ? 'Показан последний сохранённый прогресс.'
+                : 'Прогресс обновляется по твоим шагам.';
+
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () => _selectTab(4),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: _HomeColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: _HomeColors.border.withValues(alpha: 0.75),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      width: 72,
+                      height: 72,
+                      child: Image.asset(
+                        coverPath,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Image.asset(
+                          'assets/routes/location_placeholder.png',
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          statusText,
+                          style: const TextStyle(
+                            color: _HomeColors.mintBright,
+                            fontSize: 9,
+                            letterSpacing: 0.8,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          route.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _HomeColors.text,
+                            fontSize: 14,
+                            height: 1.2,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          '$visitedCount из ${points.length} контрольных точек',
+                          style: const TextStyle(
+                            color: _HomeColors.secondary,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: _HomeColors.muted,
+                    size: 22,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 13),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${_formatMainQuestDistance(distance)} / ${_formatMainQuestDistance(route.totalDistance)} км',
+                      style: const TextStyle(
+                        color: _HomeColors.text,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${(progress * 100).round()}%',
+                    style: const TextStyle(
+                      color: _HomeColors.mintBright,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 7),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 7,
+                  backgroundColor: _HomeColors.track,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    route.completed ? _HomeColors.amber : _HomeColors.mint,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: _HomeColors.surfaceDark,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: _HomeColors.border.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      route.completed
+                          ? Icons.check_circle_rounded
+                          : Icons.near_me_rounded,
+                      color: route.completed
+                          ? _HomeColors.amber
+                          : _HomeColors.mint,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        nextPoint == null
+                            ? 'Все контрольные точки пройдены. Отличная работа!'
+                            : 'Ближайшая точка: ${nextPoint.name}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _HomeColors.secondary,
+                          fontSize: 10,
+                          height: 1.3,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (nextPoint != null) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        '${_formatMainQuestDistance(remaining)} км',
+                        style: const TextStyle(
+                          color: _HomeColors.mintBright,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (_mainQuestStale || projection.provisional || projection.selectionUncertain) ...[
+                const SizedBox(height: 7),
+                Text(
+                  progressHint,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _HomeColors.muted,
+                    fontSize: 9,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+              if (_mainQuestError != null) ...[
+                const SizedBox(height: 5),
+                Text(
+                  _mainQuestError!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _HomeColors.amber,
+                    fontSize: 9,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -2055,10 +2317,14 @@ class _HomeScreenState extends State<HomeScreen>
                 stepsToday: _stepsToday,
                 dailyGoal: _dailyGoal,
                 resourceBalance: _resourceBalance,
+                routeSyncRevision: _routeSyncRevision,
+                routeLocalRevision: _routeLocalRevision,
+                online: ApiClient.instance.connection == SessionConnection.online,
                 onInventoryPressed: _openInventory,
                 onProfilePressed: () {
                   _showProfilePanel();
                 },
+                onOpenRoutesPressed: () => _selectTab(4),
                 onRewardsUpdated: () => _refreshDisplayedResource(userId),
               );
         break;
@@ -2783,100 +3049,6 @@ class _StepsRingPainter extends CustomPainter
     return oldDelegate.progress != progress ||
         oldDelegate.strokeWidth != strokeWidth;
   }
-}
-
-// ==============================================
-// QUEST ARTWORK
-// ==============================================
-
-class _QuestArtworkPainter extends CustomPainter
-{
-  const _QuestArtworkPainter();
-
-  @override
-  void paint(Canvas canvas, Size size)
-  {
-    final rect = Offset.zero & size;
-
-    final background = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [
-          Color(0xFFAC7250),
-          Color(0xFF6D5240),
-          Color(0xFF183A2D),
-        ],
-        stops: [0.0, 0.48, 1.0],
-      ).createShader(rect);
-
-    canvas.drawRect(rect, background);
-
-    final sunCenter = Offset(size.width * 0.72, size.height * 0.27);
-    canvas.drawCircle(
-      sunCenter,
-      size.width * 0.13,
-      Paint()..color = const Color(0xFFFFD3A0),
-    );
-
-    final farMountain = Path()
-      ..moveTo(0, size.height * 0.80)
-      ..lineTo(size.width * 0.30, size.height * 0.34)
-      ..lineTo(size.width * 0.56, size.height * 0.69)
-      ..lineTo(size.width * 0.82, size.height * 0.42)
-      ..lineTo(size.width, size.height * 0.72)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-
-    canvas.drawPath(
-      farMountain,
-      Paint()..color = const Color(0xFF3A5143),
-    );
-
-    final nearMountain = Path()
-      ..moveTo(0, size.height * 0.81)
-      ..lineTo(size.width * 0.44, size.height * 0.61)
-      ..lineTo(size.width * 0.70, size.height * 0.79)
-      ..lineTo(size.width, size.height * 0.58)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-
-    canvas.drawPath(
-      nearMountain,
-      Paint()..color = const Color(0xFF112B21),
-    );
-
-    final trail = Path()
-      ..moveTo(size.width * 0.13, size.height)
-      ..cubicTo(
-        size.width * 0.30,
-        size.height * 0.81,
-        size.width * 0.49,
-        size.height * 0.92,
-        size.width * 0.77,
-        size.height * 0.67,
-      );
-
-    canvas.drawPath(
-      trail,
-      Paint()
-        ..color = _HomeColors.mintBright
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..strokeCap = StrokeCap.round,
-    );
-
-    canvas.drawCircle(
-      Offset(size.width * 0.77, size.height * 0.67),
-      2.3,
-      Paint()..color = const Color(0xFFB7FFE0),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _QuestArtworkPainter oldDelegate) => false;
 }
 
 // ==============================================
