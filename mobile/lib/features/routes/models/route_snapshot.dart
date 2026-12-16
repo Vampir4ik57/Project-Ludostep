@@ -67,6 +67,7 @@ class JourneyPoint {
   final DateTime? unlockedAt;
   final String? description, imageUrl;
   bool get confirmed => unlockedAt != null;
+  bool get isFinish => pointType == 'finish';
 }
 
 class RouteSnapshot {

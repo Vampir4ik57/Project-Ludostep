@@ -157,8 +157,8 @@ public class RouteService {
         var points = jdbc.query("""
                 SELECT p.id,p.route_id,p.code,p.name,p.point_order,p.point_type,p.distance_from_start,
                     p.position_x,p.position_y,up.unlocked_at,
-                    CASE WHEN up.point_id IS NOT NULL THEN p.description END AS description,
-                    CASE WHEN up.point_id IS NOT NULL THEN p.image_url END AS image_url
+                    CASE WHEN up.point_id IS NOT NULL OR p.point_type='finish' THEN p.description END AS description,
+                    p.image_url
                 FROM points p JOIN routes r ON r.id=p.route_id
                 LEFT JOIN unlocked_points up ON up.point_id=p.id AND up.user_id=?
                 WHERE r.is_active ORDER BY p.route_id,p.point_order

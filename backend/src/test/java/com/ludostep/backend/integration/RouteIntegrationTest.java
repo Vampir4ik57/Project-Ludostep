@@ -65,11 +65,17 @@ class RouteIntegrationTest {
         assertEquals("hobbiton_to_mount_doom",selected(s).code());
         assertEquals(0,selected(s).creditedSteps());
         assertEquals(19,s.points().size());
-        assertEquals(72,s.points().stream().mapToInt(p -> p.pathGeometry().size()).sum());
+        assertEquals(80,s.points().stream().mapToInt(p -> p.pathGeometry().size()).sum());
         assertEquals(1,s.points().stream().filter(p -> p.unlockedAt()!=null).count());
         assertNotNull(s.points().getFirst().description());
         assertNotNull(s.points().getFirst().imageUrl());
-        assertNull(s.points().getLast().description());
+        assertEquals("assets/routes/buckleberry_ferry.png", s.points().get(1).imageUrl());
+        assertNull(s.points().get(1).description());
+        assertNull(s.points().get(1).unlockedAt());
+        assertNotNull(s.points().getLast().description());
+        assertEquals("assets/routes/mount_doom.png",s.points().getLast().imageUrl());
+        assertNull(s.points().getLast().unlockedAt());
+        assertNull(s.points().get(1).description());
         assertTrue(s.days().isEmpty());
     }
     @Test void historicalStepsAndRetriesAreCountedOnce() {
