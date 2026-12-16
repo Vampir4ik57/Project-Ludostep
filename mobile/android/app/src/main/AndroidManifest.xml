@@ -34,9 +34,10 @@
     </queries>
 
     <application
-        android:label="mobile"
+        android:label="LudoStep"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:fullBackupContent="@xml/ludostep_database_backup_rules"
         android:dataExtractionRules="@xml/ludostep_database_extraction_rules"
