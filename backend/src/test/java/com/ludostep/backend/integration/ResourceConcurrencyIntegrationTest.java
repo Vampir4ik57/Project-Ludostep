@@ -87,6 +87,18 @@ class ResourceConcurrencyIntegrationTest {
         assertEquals(2L, snapshot.days().getLast().creditedResource());
     }
 
+    @Autowired com.ludostep.backend.service.RouteService routes;
+
+    @Test void concurrentRouteInitializationAndStepSyncCreditOnce() throws Exception {
+        parallel(() -> { routes.snapshot(userId); return true; },
+                () -> { steps.sync(userId, DATE, 12000); return true; });
+        parallel(() -> steps.sync(userId, DATE, 13200), () -> steps.sync(userId, DATE, 14400));
+        var s = routes.snapshot(userId);
+        assertEquals(14400, s.routes().stream().filter(r -> r.selected()).findFirst().orElseThrow().creditedSteps());
+        assertEquals(14400, s.days().getFirst().processedSteps());
+        assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM user_routes WHERE user_id=? AND is_selected", Long.class, userId));
+    }
+
     @Test void twoRetriesOfSameDebitSpendExactlyOnce() throws Exception {
         steps.sync(userId, DATE, 5000);
         UUID operation = UUID.randomUUID();

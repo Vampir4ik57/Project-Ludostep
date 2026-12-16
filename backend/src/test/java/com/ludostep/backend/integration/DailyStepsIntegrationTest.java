@@ -9,7 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mock.web.MockHttpSession;
+import jakarta.servlet.http.Cookie;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -73,7 +73,7 @@ class DailyStepsIntegrationTest {
         assertEquals(0, stored(a, DATE.plusDays(1)));
         assertEquals(300, stored(b, DATE));
     }
-    private record Account(long id, MockHttpSession session) {}
+    private record Account(long id, Cookie session) {}
 
     private Account registerAndLogin() throws Exception {
         String username = "steps-" + UUID.randomUUID().toString().replace("-", "");
@@ -86,21 +86,22 @@ class DailyStepsIntegrationTest {
                 .andExpect(jsonPath("$.username").value(username))
                 .andExpect(jsonPath("$.displayName").value(org.hamcrest.Matchers.nullValue()));
         long id = users.findByEmail(email).orElseThrow().getId();
-        var session = (MockHttpSession) mvc.perform(post("/api/users/login").with(csrf())
+        var session = mvc.perform(post("/api/users/login").with(csrf())
                 .contentType("application/json")
                 .content("""
                         {"email":"%s","password":"password123"}
                         """.formatted(email)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(id))
-                .andReturn().getRequest().getSession(false);
-        assertNotNull(session);
+                .andReturn().getResponse().getCookie("JSESSIONID");
+        assertNotNull(session, "Login must return JSESSIONID");
+        assertFalse(session.getValue().isBlank());
         return new Account(id, session);
     }
 
     @Test void emailLoginAllowsOwnerToSync() throws Exception {
         Account owner = registerAndLogin();
         mvc.perform(put("/api/users/" + owner.id() + "/daily-steps/" + DATE)
-                .session(owner.session()).with(csrf()).contentType("application/json")
+                .cookie(owner.session()).with(csrf()).contentType("application/json")
                 .content("{\"stepCount\":450}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.stepCount").value(450));
         assertEquals(450, stored(owner.id(), DATE));
@@ -110,11 +111,11 @@ class DailyStepsIntegrationTest {
         Account a = registerAndLogin(), b = registerAndLogin();
         assertNotEquals(a.id(), b.id());
         mvc.perform(put("/api/users/" + b.id() + "/daily-steps/" + DATE)
-                .session(b.session()).with(csrf()).contentType("application/json")
+                .cookie(b.session()).with(csrf()).contentType("application/json")
                 .content("{\"stepCount\":200}"))
                 .andExpect(status().isOk());
         mvc.perform(put("/api/users/" + b.id() + "/daily-steps/" + DATE)
-                .session(a.session()).with(csrf()).contentType("application/json")
+                .cookie(a.session()).with(csrf()).contentType("application/json")
                 .content("{\"stepCount\":900}"))
                 .andExpect(status().isForbidden());
         assertEquals(200, stored(b.id(), DATE));

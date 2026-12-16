@@ -13,10 +13,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class DailyStepsService {
     private final DailyStepsRepository repository;
     private final ResourceService resources;
+    private final RouteService routes;
 
-    public DailyStepsService(DailyStepsRepository repository, ResourceService resources) {
+    public DailyStepsService(DailyStepsRepository repository, ResourceService resources, RouteService routes) {
         this.repository = repository;
         this.resources = resources;
+        this.routes = routes;
     }
 
     @Transactional
@@ -31,6 +33,7 @@ public class DailyStepsService {
         resources.lockBalance(userId);
         int stored = repository.saveMaximum(userId, date, count);
         resources.credit(userId, date, stored);
+        routes.reconcile(userId);
         return new DailyStepsResponse(date.toString(), stored);
     }
 }

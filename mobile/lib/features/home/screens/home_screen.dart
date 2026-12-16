@@ -21,6 +21,8 @@ import '../../step_tracking/services/step_tracking_service.dart';
 import '../../step_tracking/services/background_step_service.dart';
 import '../../step_tracking/services/step_sync_service.dart';
 import '../../step_tracking/services/step_sync_runtime.dart';
+import '../../step_tracking/repositories/step_sync_repository.dart';
+import '../../routes/screens/routes_screen.dart';
 import '../../step_tracking/sources/health_connect_step_source.dart';
 import '../../step_tracking/repositories/step_repository.dart';
 import '../../step_tracking/repositories/step_attribution_repository.dart';
@@ -78,6 +80,8 @@ class _HomeScreenState extends State<HomeScreen>
   int _selectedIndex = 2;
   int _tasksRevision = 0;
   int _achievementsRevision = 0;
+  int _routeSyncRevision = 0;
+  int _routeLocalRevision = 0;
   bool _isWheelInteractionLocked = false;
 
   final ScrollController _scrollController = ScrollController(
@@ -405,6 +409,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (mounted && !_isLoggingOut) {
       setState(() {
         if (ok) _achievementsRevision++;
+        // Even a partial upload can have changed route progress.
+        _routeSyncRevision++;
       });
     }
     await _refreshDisplayedResource(userId);
@@ -429,6 +435,15 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     return _syncStepsAndResources(userId);
+  }
+
+  Future<bool> _prepareRouteSwitch(int userId) async {
+    bool active() => mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId;
+    if (!active()) return false;
+    await _loadSteps();
+    if (!active() || _stepsError != null || !_streakHistoryReady) return false;
+    final ok = await _syncStepsAndResources(userId);
+    return ok && active() && (await StepSyncRepository().pending(userId)).isEmpty;
   }
 
   Future<void> _checkStreak(int userId) async {
@@ -651,7 +666,7 @@ class _HomeScreenState extends State<HomeScreen>
         setState(() { _stepsError = 'Данные не обновлены'; });
       }
     } finally {
-      if (mounted) setState(() { _isLoadingSteps = false; });
+      if (mounted) setState(() { _isLoadingSteps = false; _routeLocalRevision++; });
       if (mounted && !_isLoggingOut && ApiClient.instance.currentUser?.id == userId) {
         await _refreshDisplayedResource(userId);
         if (mounted && !_isLoggingOut && _networkActive) {
@@ -830,7 +845,7 @@ class _HomeScreenState extends State<HomeScreen>
   int get _calories => (_stepsToday * 0.048).round();
   String get _distance
   {
-    final kilometers = _stepsToday / 1200;
+    final kilometers = _stepsToday * 65 / 100000;
     final value = _distanceUnit == 'mi' ? kilometers * 0.621371 : kilometers;
     return value.toStringAsFixed(1);
   }
@@ -2082,12 +2097,16 @@ class _HomeScreenState extends State<HomeScreen>
               );
         break;
       case 4:
-        page = _buildPlaceholderPage(
-          icon: Icons.map_outlined,
-          title: 'Карта',
-          description: 'Здесь откроется карта твоего '
-              'путешествия и новые локации.',
-        );
+        final routeUserId = ApiClient.instance.currentUser?.id;
+        page = routeUserId == null
+            ? _buildPlaceholderPage(icon: Icons.map_outlined, title: 'Маршруты',
+                description: 'Войдите в аккаунт, чтобы видеть путешествия.')
+            : RoutesScreen(key: ValueKey('routes-$routeUserId'), userId: routeUserId,
+                syncRevision: _routeSyncRevision, localRevision: _routeLocalRevision,
+                online: ApiClient.instance.connection == SessionConnection.online,
+                prepareSwitch: () => _prepareRouteSwitch(routeUserId),
+                onInventory: () => unawaited(_openInventory()),
+                onProfile: () => unawaited(_showProfilePanel()));
         break;
       default:
         page = _buildHomePage();

@@ -11,7 +11,8 @@ import static org.mockito.Mockito.*;
 class DailyStepsServiceTest {
     private final DailyStepsRepository repository = mock(DailyStepsRepository.class);
     private final ResourceService resources = mock(ResourceService.class);
-    private final DailyStepsService service = new DailyStepsService(repository, resources);
+    private final RouteService routes = mock(RouteService.class);
+    private final DailyStepsService service = new DailyStepsService(repository, resources, routes);
     private final LocalDate today = LocalDate.now(ZoneOffset.UTC);
 
     @Test void futureDateRejected() {
@@ -34,10 +35,11 @@ class DailyStepsServiceTest {
     @Test void locksBalanceBeforeWritingDay() {
         when(repository.saveMaximum(1, today, 100)).thenReturn(100);
         service.sync(1, today, 100);
-        var order = inOrder(resources, repository);
+        var order = inOrder(resources, repository, routes);
         order.verify(resources).lockBalance(1);
         order.verify(repository).saveMaximum(1, today, 100);
         order.verify(resources).credit(1, today, 100);
+        order.verify(routes).reconcile(1);
     }
     @Test void returnsActualStoredCount() {
         when(repository.saveMaximum(1, today, 100)).thenReturn(200);

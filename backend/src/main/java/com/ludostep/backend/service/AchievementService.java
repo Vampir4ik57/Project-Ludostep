@@ -5,7 +5,6 @@ import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -13,14 +12,17 @@ import org.springframework.web.server.ResponseStatusException;
 public class AchievementService {
     private final JdbcTemplate jdbc;
     private final ResourceService resources;
+    private final RouteService routes;
 
-    public AchievementService(JdbcTemplate jdbc, ResourceService resources) {
+    public AchievementService(JdbcTemplate jdbc, ResourceService resources, RouteService routes) {
         this.jdbc = jdbc;
         this.resources = resources;
+        this.routes = routes;
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    @Transactional
     public Snapshot snapshot(long userId) {
+        routes.reconcile(userId);
         return readSnapshot(userId);
     }
 
@@ -77,6 +79,7 @@ public class AchievementService {
         // Same lock order as step sync, task claims, streaks and wheel. A concurrent
         // claim waits here and reads the committed claim before deciding to pay.
         resources.lockBalance(userId);
+        routes.reconcile(userId);
         Achievement entry = readSnapshot(userId).achievements().stream()
                 .filter(a -> a.id() == achievementId).findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "ACHIEVEMENT_NOT_FOUND"));

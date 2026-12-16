@@ -27,6 +27,7 @@ class WheelRefundIntegrationTest {
 
     private long account() {
         User user = new User();
+        user.setUsername("test-" + UUID.randomUUID());
         user.setDisplayName("Wheel test");
         user.setEmail(UUID.randomUUID() + "@example.com");
         user.setPasswordHash("test-hash");

@@ -74,6 +74,7 @@ flutter:
     - assets/inventory/
     - assets/shared/
     - assets/achievements/
+    - assets/routes/
     - assets/wheel/
     - assets/profile_frames/
     - assets/profile_backgrounds/

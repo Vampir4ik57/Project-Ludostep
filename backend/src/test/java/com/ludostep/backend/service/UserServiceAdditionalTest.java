@@ -25,6 +25,7 @@ class UserServiceAdditionalTest {
     @Mock PasswordEncoder passwordEncoder;
 
     @Mock WelcomeGiftService welcomeGiftService;
+    @Mock RouteService routes;
     @InjectMocks UserService userService;
 
     @Test void registrationNormalizesUsernameAndEmailAndLeavesDisplayNameEmpty() {
@@ -94,6 +95,7 @@ class UserServiceAdditionalTest {
 
     @Test void loginSupportsUsername() {
         User existing = new User();
+        ReflectionTestUtils.setField(existing, "id", 101L);
         existing.setUsername("alice");
         existing.setPasswordHash("stored-hash");
         when(userRepository.findByUsernameIgnoreCase("alice")).thenReturn(Optional.of(existing));

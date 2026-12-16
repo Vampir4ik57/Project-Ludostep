@@ -22,22 +22,22 @@ public class TaskRewardService {
     private final ResourceService resources;
     private final BonusService bonuses;
     private final ZoneId gameZone;
-    private final int stepsPerKilometer;
+    private final int stepLengthCm;
 
     public TaskRewardService(
             JdbcTemplate jdbc,
             ResourceService resources,
             BonusService bonuses,
             @Value("${ludostep.game.zone:UTC}") String zone,
-            @Value("${ludostep.tasks.steps-per-kilometer:1200}") int stepsPerKilometer) {
-        if (stepsPerKilometer <= 0) {
+            @Value("${ludostep.steps.length-cm:65}") int stepLengthCm) {
+        if (stepLengthCm <= 0) {
             throw new IllegalArgumentException("Invalid task distance conversion");
         }
         this.jdbc = jdbc;
         this.resources = resources;
         this.bonuses = bonuses;
         this.gameZone = ZoneId.of(zone);
-        this.stepsPerKilometer = stepsPerKilometer;
+        this.stepLengthCm = stepLengthCm;
     }
 
     @Transactional(readOnly = true)
@@ -241,7 +241,7 @@ public class TaskRewardService {
                     yield RewardSpec.bonus("MULTIPLIER_15_1D");
                 }
                 case "short_route" -> {
-                    if (!isCompleteOrSkip(steps >= stepsPerKilometer, automatic)) yield null;
+                    if (!isCompleteOrSkip((long) steps * stepLengthCm >= 100_000, automatic)) yield null;
                     yield RewardSpec.resources(8);
                 }
                 default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown task");
@@ -252,7 +252,7 @@ public class TaskRewardService {
             reward = switch (taskCode) {
                 case "researcher" -> {
                     long totalSteps = weeklySteps(userId, periodStart, throughDate);
-                    if (!isCompleteOrSkip(totalSteps >= (long) stepsPerKilometer * 25, automatic)) yield null;
+                    if (!isCompleteOrSkip(totalSteps >= (2_500_000L + stepLengthCm - 1) / stepLengthCm, automatic)) yield null;
                     yield RewardSpec.bonus("STREAK_FREEZE");
                 }
                 case "consistency" -> {
