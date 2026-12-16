@@ -845,7 +845,7 @@ class _HomeScreenState extends State<HomeScreen>
   int get _calories => (_stepsToday * 0.048).round();
   String get _distance
   {
-    final kilometers = _stepsToday / 1200;
+    final kilometers = _stepsToday * 65 / 100000;
     final value = _distanceUnit == 'mi' ? kilometers * 0.621371 : kilometers;
     return value.toStringAsFixed(1);
   }

@@ -61,7 +61,7 @@ class RouteIntegrationTest {
     }
     @Test void defaultRouteAndDiary() {
         var s = routes.snapshot(userId);
-        assertEquals(1200,s.stepsPerKilometer());
+        assertEquals(65,s.stepLengthCm());
         assertEquals("hobbiton_to_mount_doom",selected(s).code());
         assertEquals(0,selected(s).creditedSteps());
         assertEquals(19,s.points().size());
@@ -74,21 +74,33 @@ class RouteIntegrationTest {
     }
     @Test void historicalStepsAndRetriesAreCountedOnce() {
         jdbc.update("INSERT INTO daily_steps(user_id,step_date,step_count) VALUES (?,?,?),(?,?,?)",
-                userId,DATE,120000,userId,DATE.plusDays(1),15600);
+                userId,DATE,160000,userId,DATE.plusDays(1),13847);
         var s = routes.snapshot(userId);
-        assertEquals(135600,selected(s).creditedSteps());
+        assertEquals(173847,selected(s).creditedSteps());
         assertEquals(0,new BigDecimal("113").compareTo(selected(s).progressDistance()));
         assertEquals(2,s.points().stream().filter(p -> p.unlockedAt()!=null).count());
         var visit = s.points().get(1).unlockedAt();
-        steps.sync(userId,DATE,120000);
+        steps.sync(userId,DATE,160000);
         steps.sync(userId,DATE,110000);
-        assertEquals(135600,selected(routes.snapshot(userId)).creditedSteps());
-        steps.sync(userId,DATE,121200);
+        assertEquals(173847,selected(routes.snapshot(userId)).creditedSteps());
+        steps.sync(userId,DATE,161200);
         s=routes.snapshot(userId);
-        assertEquals(136800,selected(s).creditedSteps());
+        assertEquals(175047,selected(s).creditedSteps());
         assertEquals(visit,s.points().get(1).unlockedAt());
-        assertEquals(121200,s.days().getFirst().processedSteps());
+        assertEquals(161200,s.days().getFirst().processedSteps());
         assertEquals(0,selected(routes.snapshot(account())).creditedSteps());
+    }
+    @Test void preservedDistanceAndCentimeterRemainder() {
+        long id = routes.snapshot(userId).selectedRouteId();
+        jdbc.update("UPDATE user_routes SET credited_steps=1200, progress_distance=1, distance_cm=100000 WHERE user_id=? AND route_id=?",userId,id);
+        steps.sync(userId,DATE,1);
+        assertEquals(100065,selected(routes.snapshot(userId)).distanceCm());
+        steps.sync(userId,DATE,2);
+        var r=selected(routes.snapshot(userId));
+        assertEquals(100130,r.distanceCm());
+        assertEquals(0,new BigDecimal("1.001").compareTo(r.progressDistance()));
+        steps.sync(userId,DATE,2);
+        assertEquals(100130,selected(routes.snapshot(userId)).distanceCm());
     }
     @Test void switchingSettlesOldTotalsAndLateStepsGoToNewSelection() {
         long first = routes.snapshot(userId).selectedRouteId();
@@ -105,7 +117,7 @@ class RouteIntegrationTest {
         assertEquals(3600,selected(routes.snapshot(userId)).creditedSteps());
     }
     @Test void completionCapsProgressAndDoesNotTransferSurplus() {
-        long finish = 2863L*1200;
+        long finish = (2863L*100000+64)/65;
         steps.sync(userId,DATE,(int)finish-1);
         assertEquals("in_progress",selected(routes.snapshot(userId)).status());
         steps.sync(userId,DATE,(int)finish+5000);

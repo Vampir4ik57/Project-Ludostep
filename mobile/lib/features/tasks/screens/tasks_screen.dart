@@ -36,7 +36,7 @@ class TasksScreen extends StatefulWidget {
 }
 
 class _TasksScreenState extends State<TasksScreen> {
-  static const int _stepsPerKilometer = 1200;
+  static const int _stepLengthCm = 65;
   static const int _activeStepsPerMinute = 91;
   static const double _weeklyDistanceGoal = 25;
   static const double _dailyRouteGoal = 1;
@@ -459,14 +459,14 @@ class _TasksScreenState extends State<TasksScreen> {
         todaySteps;
   }
 
-  double get _todayDistance => _effectiveTodaySteps / _stepsPerKilometer;
+  double get _todayDistance => _effectiveTodaySteps * _stepLengthCm / 100000;
 
   int get _estimatedActiveMinutes =>
       (_effectiveTodaySteps / _activeStepsPerMinute).round();
 
-  double get _weeklyDistance => _weeklySteps / _stepsPerKilometer;
+  double get _weeklyDistance => _weeklySteps * _stepLengthCm / 100000;
 
-  double get _journeyDistance => _lifetimeSteps / _stepsPerKilometer;
+  double get _journeyDistance => _lifetimeSteps * _stepLengthCm / 100000;
 
   Widget _buildTopBar() {
     return Padding(

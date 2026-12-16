@@ -17,14 +17,14 @@ import org.springframework.web.server.ResponseStatusException;
 public class RouteService {
     private final JdbcTemplate jdbc;
     private final ResourceService resources;
-    private final int stepsPerKilometer;
+    private final int stepLengthCm;
 
     public RouteService(JdbcTemplate jdbc, ResourceService resources,
-            @Value("${ludostep.tasks.steps-per-kilometer:1200}") int stepsPerKilometer) {
-        if (stepsPerKilometer <= 0) throw new IllegalArgumentException("Invalid steps per kilometer");
+            @Value("${ludostep.steps.length-cm:65}") int stepLengthCm) {
+        if (stepLengthCm <= 0) throw new IllegalArgumentException("Invalid step length");
         this.jdbc = jdbc;
         this.resources = resources;
-        this.stepsPerKilometer = stepsPerKilometer;
+        this.stepLengthCm = stepLengthCm;
     }
 
     // All entry points take the same per-user lock as DailyStepsService BEFORE
@@ -89,10 +89,10 @@ public class RouteService {
         }
         long routeId = selected.getFirst();
         var progress = jdbc.queryForObject("""
-                SELECT ur.credited_steps, ur.status, r.total_distance
+                SELECT ur.credited_steps, ur.status, r.total_distance, ur.distance_cm
                 FROM user_routes ur JOIN routes r ON r.id=ur.route_id
                 WHERE ur.user_id=? AND ur.route_id=?
-                """, (rs,row) -> new Progress(rs.getLong(1), rs.getString(2), rs.getBigDecimal(3)), userId, routeId);
+                """, (rs,row) -> new Progress(rs.getLong(1), rs.getString(2), rs.getBigDecimal(3), rs.getLong(4)), userId, routeId);
         // Global per-day high-water mark, including steps after completion.
         long delta = jdbc.queryForObject("""
                 SELECT COALESCE(SUM(GREATEST(d.step_count-COALESCE(a.processed_steps,0),0)),0)
@@ -107,18 +107,18 @@ public class RouteService {
                 WHERE daily_route_accruals.processed_steps<EXCLUDED.processed_steps
                 """, userId);
         if (!"completed".equals(progress.status())) {
-            long limit = progress.total().multiply(BigDecimal.valueOf(stepsPerKilometer))
-                    .setScale(0, RoundingMode.CEILING).longValueExact();
-            long credited = Math.min(progress.steps(), limit);
-            credited += Math.min(delta, limit-credited);
-            boolean complete = credited >= limit;
-            BigDecimal distance = complete ? progress.total() : BigDecimal.valueOf(credited)
-                    .divide(BigDecimal.valueOf(stepsPerKilometer), 3, RoundingMode.DOWN);
+            long limit = progress.total().movePointRight(5).longValueExact();
+            long previous = Math.min(progress.distanceCm(), limit);
+            long accepted = Math.min(delta, (limit - previous + stepLengthCm - 1) / stepLengthCm);
+            long credited = Math.addExact(progress.steps(), accepted);
+            long distanceCm = previous + Math.min(limit - previous, Math.multiplyExact(accepted, (long) stepLengthCm));
+            boolean complete = distanceCm >= limit;
+            BigDecimal distance = BigDecimal.valueOf(distanceCm, 5).setScale(3, RoundingMode.DOWN);
             jdbc.update("""
-                    UPDATE user_routes SET credited_steps=?, progress_distance=?, status=?,
+                    UPDATE user_routes SET credited_steps=?, distance_cm=?, progress_distance=?, status=?,
                         completed_at=CASE WHEN ? THEN COALESCE(completed_at,CURRENT_TIMESTAMP) ELSE NULL END
                     WHERE user_id=? AND route_id=?
-                    """, credited, distance, complete ? "completed" : "in_progress", complete, userId, routeId);
+                    """, credited, distanceCm, distance, complete ? "completed" : "in_progress", complete, userId, routeId);
         }
         // Store first confirmed visit time; never grant a reward here.
         jdbc.update("""
@@ -134,14 +134,14 @@ public class RouteService {
                 SELECT r.id,r.code,r.name,r.description,r.route_type,r.total_distance,r.cover_image_url,
                     r.map_image_url,r.map_width,r.map_height,r.is_default,
                     COALESCE(ur.is_selected,false) AS selected, COALESCE(ur.credited_steps,0) AS steps,
-                    COALESCE(ur.progress_distance,0) AS distance, COALESCE(ur.status,'unlocked') AS status,
+                    COALESCE(ur.distance_cm,0) AS distance_cm, COALESCE(ur.progress_distance,0) AS distance, COALESCE(ur.status,'unlocked') AS status,
                     ur.started_at,ur.completed_at
                 FROM routes r LEFT JOIN user_routes ur ON ur.route_id=r.id AND ur.user_id=?
                 WHERE r.is_active ORDER BY r.is_default DESC,r.id
                 """, (rs,row) -> new Route(rs.getLong("id"),rs.getString("code"),rs.getString("name"),
                 rs.getString("description"),rs.getString("route_type"),rs.getBigDecimal("total_distance"),
                 rs.getString("cover_image_url"),rs.getString("map_image_url"),rs.getInt("map_width"),rs.getInt("map_height"),
-                rs.getBoolean("is_default"),rs.getBoolean("selected"),rs.getLong("steps"),rs.getBigDecimal("distance"),
+                rs.getBoolean("is_default"),rs.getBoolean("selected"),rs.getLong("steps"),rs.getLong("distance_cm"),rs.getBigDecimal("distance"),
                 rs.getString("status"),rs.getObject("started_at",OffsetDateTime.class),rs.getObject("completed_at",OffsetDateTime.class)), userId);
         long selected = routes.stream().filter(Route::selected).findFirst().orElseThrow().id();
         var geometry = new HashMap<Long,List<Coordinate>>();
@@ -169,16 +169,16 @@ public class RouteService {
                 rs.getString("description"),rs.getString("image_url")), userId);
         var days = jdbc.query("SELECT step_date,processed_steps FROM daily_route_accruals WHERE user_id=? ORDER BY step_date",
                 (rs,row) -> new Day(rs.getString(1),rs.getInt(2)), userId);
-        return new Snapshot(selected,stepsPerKilometer,List.copyOf(routes),List.copyOf(points),List.copyOf(days));
+        return new Snapshot(selected,stepLengthCm,List.copyOf(routes),List.copyOf(points),List.copyOf(days));
     }
 
-    private record Progress(long steps,String status,BigDecimal total) {}
+    private record Progress(long steps,String status,BigDecimal total,long distanceCm) {}
     public record Coordinate(BigDecimal x,BigDecimal y) {}
     public record Day(String stepDate,int processedSteps) {}
     public record Route(long id,String code,String name,String description,String routeType,BigDecimal totalDistance,
             String coverImageUrl,String mapImageUrl,int mapWidth,int mapHeight,boolean defaultRoute,boolean selected,
-            long creditedSteps,BigDecimal progressDistance,String status,OffsetDateTime startedAt,OffsetDateTime completedAt) {}
+            long creditedSteps,long distanceCm,BigDecimal progressDistance,String status,OffsetDateTime startedAt,OffsetDateTime completedAt) {}
     public record Point(long id,long routeId,String code,String name,int pointOrder,String pointType,BigDecimal distanceFromStart,
             BigDecimal positionX,BigDecimal positionY,List<Coordinate> pathGeometry,OffsetDateTime unlockedAt,String description,String imageUrl) {}
-    public record Snapshot(long selectedRouteId,int stepsPerKilometer,List<Route> routes,List<Point> points,List<Day> days) {}
+    public record Snapshot(long selectedRouteId,int stepLengthCm,List<Route> routes,List<Point> points,List<Day> days) {}
 }

@@ -51,3 +51,8 @@ V18 только готовит схему и каталог. Начислени
 Излишек после завершения отмечается обработанным, но не переносится. Коэффициент
 1200 шагов/км пока сохраняется. Пути `assets/routes/middle_earth.png` и
 `assets/routes/hobbiton.png` зарезервированы для будущей клиентской интеграции.
+
+## V19: 65 cm step length
+Stop the backend and back up both databases. Apply V19 once after V18 to each existing database. It copies published progress_distance to integer distance_cm, without changing step watermarks, visits, or rewards. Pending steps first processed after the upgrade use 65 cm. Deploy updated backend and mobile together.
+
+The full ludostep.sql and ludostep_test.sql scripts now embed the original schema and all migrations through V19 in order. Run using psql connected to postgres; they DROP and recreate the named database. Never use these scripts to upgrade existing data. Do not reapply migrations after a fresh bootstrap.

@@ -32,14 +32,14 @@ class Journey {
         coverImageUrl = j['coverImageUrl'] as String?, mapImageUrl = j['mapImageUrl'] as String?,
         mapWidth = _integer(j['mapWidth']), mapHeight = _integer(j['mapHeight']),
         defaultRoute = j['defaultRoute'] as bool, selected = j['selected'] as bool,
-        creditedSteps = _integer(j['creditedSteps']), progressDistance = _number(j['progressDistance']),
+        creditedSteps = _integer(j['creditedSteps']), distanceCm = j['distanceCm'] == null ? (_number(j['progressDistance']) * 100000).round() : _integer(j['distanceCm']), progressDistance = _number(j['progressDistance']),
         status = j['status'] as String, startedAt = _date(j['startedAt']), completedAt = _date(j['completedAt']) {
     if (id == 0 || totalDistance <= 0 || progressDistance > totalDistance ||
         mapWidth == 0 || mapHeight == 0 || !['unlocked', 'in_progress', 'completed'].contains(status)) {
       throw const FormatException('Invalid journey');
     }
   }
-  final int id, mapWidth, mapHeight, creditedSteps;
+  final int id, mapWidth, mapHeight, creditedSteps, distanceCm;
   final String code, name, routeType, status;
   final String? description, coverImageUrl, mapImageUrl;
   final bool selected, defaultRoute;
@@ -72,12 +72,12 @@ class JourneyPoint {
 class RouteSnapshot {
   RouteSnapshot.fromJson(Map<String, dynamic> j)
       : selectedRouteId = _integer(j['selectedRouteId']),
-        stepsPerKilometer = _integer(j['stepsPerKilometer']),
+        stepLengthCm = j['stepLengthCm'] == null ? 65 : _integer(j['stepLengthCm']),
         routes = List.unmodifiable((j['routes'] as List).map((v) => Journey.fromJson(v as Map<String, dynamic>))),
         points = List.unmodifiable((j['points'] as List).map((v) => JourneyPoint.fromJson(v as Map<String, dynamic>))),
         processedSteps = Map.unmodifiable(_parseDays(j['days'] as List)) {
     final ids = routes.map((r) => r.id).toSet();
-    if (stepsPerKilometer == 0 || ids.length != routes.length ||
+    if (stepLengthCm == 0 || ids.length != routes.length ||
         routes.where((r) => r.selected).length != 1 ||
         !routes.any((r) => r.id == selectedRouteId && r.selected) ||
         points.map((p) => p.id).toSet().length != points.length ||
@@ -108,7 +108,7 @@ class RouteSnapshot {
     }
     return result;
   }
-  final int selectedRouteId, stepsPerKilometer;
+  final int selectedRouteId, stepLengthCm;
   final List<Journey> routes;
   final List<JourneyPoint> points;
   final Map<String, int> processedSteps;
@@ -130,12 +130,10 @@ class RouteSnapshot {
       }
     }
     // Match the server's truncation to thousandths of a kilometre.
-    final limit = (route.totalDistance * stepsPerKilometer - 1e-8).ceil();
-    final credited = math.min(limit, route.creditedSteps + delta);
+    final limit = (route.totalDistance * 100000).round();
+    final cm = math.min(limit, route.distanceCm + delta * stepLengthCm);
     final distance = selectionUncertain || route.completed || delta == 0
-        ? route.progressDistance
-        : credited >= limit ? route.totalDistance
-        : math.max(route.progressDistance, (credited * 1000 ~/ stepsPerKilometer) / 1000);
+        ? route.progressDistance : (cm ~/ 100) / 1000;
     return RouteProjection(route, distance, delta, selectionUncertain);
   }
 }
