@@ -872,6 +872,26 @@ class ApiClient {
     return _request(method: 'GET', path: '/api/users/$userId/bonuses');
   }
 
+  Future<Map<String, dynamic>> getRoutes(int userId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    final result = await _request(method: 'GET', path: '/api/users/$userId/routes');
+    _checkEpoch(epoch);
+    return result;
+  }
+
+  Future<Map<String, dynamic>> selectRoute(int userId, int routeId) async {
+    _requireOnline(userId);
+    final epoch = _sessionEpoch;
+    await _ensureCsrfToken();
+    _checkEpoch(epoch);
+    _requireOnline(userId);
+    final result = await _request(method: 'PUT', withCsrf: true,
+      path: '/api/users/$userId/routes/selected/$routeId');
+    _checkEpoch(epoch);
+    return result;
+  }
+
   Future<Map<String, dynamic>> getAchievements(int userId) async {
     _requireOnline(userId);
     final epoch = _sessionEpoch;

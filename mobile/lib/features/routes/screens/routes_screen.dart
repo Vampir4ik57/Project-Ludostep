@@ -1,0 +1,274 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import '../../../core/network/api_client.dart';
+import '../models/route_snapshot.dart';
+import '../services/route_service.dart';
+import '../widgets/journey_map.dart';
+
+class RoutesScreen extends StatefulWidget {
+  const RoutesScreen({super.key, required this.userId, required this.syncRevision,
+    required this.localRevision, required this.online, required this.prepareSwitch,
+    required this.onInventory, required this.onProfile});
+  final int userId, syncRevision, localRevision;
+  final bool online;
+  final Future<bool> Function() prepareSwitch;
+  final VoidCallback onInventory, onProfile;
+  @override
+  State<RoutesScreen> createState() => _RoutesScreenState();
+}
+
+class _RoutesScreenState extends State<RoutesScreen> {
+  final _service = RouteService.instance;
+  final _liveState = ValueNotifier<RouteState?>(null);
+  RouteState? get _state => _liveState.value;
+  set _state(RouteState? value) => _liveState.value = value;
+  @override
+  void dispose() {
+    _liveState.dispose();
+    super.dispose();
+  }
+  bool _busy = false, _refreshing = false, _queued = false, _queuedNetwork = false;
+  bool _stale = true;
+  String? _error;
+  bool get _active => mounted && ApiClient.instance.currentUser?.id == widget.userId;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh(network: true));
+  }
+  @override
+  void didUpdateWidget(covariant RoutesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final network = oldWidget.syncRevision != widget.syncRevision || oldWidget.online != widget.online;
+    if (network || oldWidget.localRevision != widget.localRevision) {
+      unawaited(_refresh(network: network));
+    }
+  }
+  void _drain() {
+    if (!_active || !_queued) return;
+    final network = _queuedNetwork;
+    _queued = _queuedNetwork = false;
+    unawaited(_refresh(network: network));
+  }
+  Future<void> _refresh({required bool network}) async {
+    if (!_active) return;
+    if (_busy || _refreshing) {
+      _queued = true;
+      _queuedNetwork |= network;
+      return;
+    }
+    setState(() { _refreshing = true; if (network) _error = null; });
+    try {
+      final cached = await _service.cached(widget.userId);
+      if (!_active) return;
+      if (cached != null) setState(() => _state = cached);
+      if (network && widget.online) {
+        final fresh = await _service.refresh(widget.userId);
+        if (_active) setState(() { _state = fresh; _stale = false; });
+      } else if (!widget.online && _active) {
+        setState(() => _stale = true);
+      }
+    } catch (_) {
+      if (_active) setState(() { _stale = true; _error = 'Не удалось обновить путешествие.'; });
+    } finally {
+      if (_active) { setState(() => _refreshing = false); _drain(); }
+    }
+  }
+  Future<void> _select(int? id) async {
+    if (!_active || id == null || _busy || _refreshing || !widget.online ||
+        id == _state?.snapshot.selectedRouteId) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final state = await _service.select(widget.userId, id, widget.prepareSwitch);
+      if (_active) setState(() { _state = state; _stale = false; });
+    } catch (_) {
+      if (!_active) return;
+      try {
+        final cached = await _service.cached(widget.userId);
+        if (_active) setState(() => _state = cached);
+      } catch (_) {
+        if (_active) setState(() => _state = null);
+      }
+      if (_active) {
+        setState(() { _stale = true; _error = 'Смена не подтверждена. Обновите данные сервера.'; });
+        _queued = _queuedNetwork = true;
+      }
+    } finally {
+      if (_active) { setState(() => _busy = false); _drain(); }
+    }
+  }
+  static const _surface = Color(0xFF0D2922), _tile = Color(0xFF12372F),
+      _border = Color(0xFF245448), _mint = Color(0xFF32CFA0),
+      _muted = Color(0xFF8DA99E), _ink = Color(0xFFEFF8F3), _gold = Color(0xFFE5B15F);
+  BoxDecoration _decoration({Color color = _tile, Color border = _border}) => BoxDecoration(
+    color: color, border: Border.all(color: border), borderRadius: BorderRadius.circular(14));
+  Widget _text(String text, {double size = 14, Color color = _ink, bool bold = false}) => Text(text,
+    style: TextStyle(color: color, fontSize: size, fontWeight: bold ? FontWeight.w700 : FontWeight.normal));
+  String _km(double n) => n.toStringAsFixed(n == n.roundToDouble() ? 0 : 3).replaceAll('.', ',');
+  String _percent(double n) => '${(n * 100).toStringAsFixed(1).replaceAll('.', ',')}%';
+  double _ratio(double n, double total) => total <= 0 ? 1 : (n / total).clamp(0.0, 1.0).toDouble();
+  Widget _bar(double value, {Color color = _mint}) => ClipRRect(borderRadius: BorderRadius.circular(8),
+    child: LinearProgressIndicator(value: value, minHeight: 6, color: color, backgroundColor: _border));
+  Widget _image(String? path, {double? width, double? height}) => ClipRRect(
+    borderRadius: BorderRadius.circular(10), child: SizedBox(width: width, height: height,
+      child: path != null && path.startsWith('assets/') ? Image.asset(path, fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _placeholder()) : _placeholder()));
+  Widget _placeholder() => Image.asset('assets/routes/location_placeholder.png', fit: BoxFit.cover);
+  String? _cover(Journey r) => r.coverImageUrl ?? (r.code == 'hobbiton_to_mount_doom' ? 'assets/routes/mount_doom.png' : null);
+  Widget _button(String text, VoidCallback? action) => SizedBox(width: double.infinity, child: FilledButton(
+    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF208E70), foregroundColor: _ink,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: action, child: Text(text)));
+  Widget _panel(Widget child) => Container(padding: const EdgeInsets.all(12), decoration: _decoration(), child: child);
+  Widget _dialog(String title, Widget child, BuildContext dialogContext) => Dialog(
+    backgroundColor: _surface, insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22), side: const BorderSide(color: _border)),
+    child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [IconButton(onPressed: () => Navigator.pop(dialogContext), icon: const Icon(Icons.arrow_back, color: _ink)),
+          Expanded(child: _text(title, size: 19, bold: true))]),
+        const Divider(color: _border), child,
+      ])));
+
+  Future<void> _open(JourneyPoint point) async {
+    if (!_active || !(_state?.projection.reached(point) ?? false)) return;
+    await showDialog<void>(context: context, builder: (ctx) => _dialog(point.name, Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _text('Запись №${point.pointOrder} · ${_km(point.distanceFromStart)} км', color: _mint),
+        const SizedBox(height: 12),
+        if (point.imageUrl != null) ...[AspectRatio(aspectRatio: 1.45, child: _image(point.imageUrl)), const SizedBox(height: 12)],
+        _text(point.description ?? (point.confirmed ? 'Запись пока не добавлена.' :
+          'Точка достигнута предварительно. Запись станет доступна после синхронизации.'), size: 16),
+        const SizedBox(height: 12), _button('Закрыть', () => Navigator.pop(ctx)),
+      ]), ctx));
+  }
+  bool get _canSwitch => widget.online && !_busy && !_refreshing &&
+      !(_state?.projection.selectionUncertain ?? true);
+  Future<void> _choose(RouteState state) async {
+    final id = await showDialog<int>(context: context, builder: (ctx) => _dialog('Ваши путешествия', Column(children: [
+      _text('Можно выбрать активное путешествие', color: _muted, size: 12), const SizedBox(height: 12),
+      LayoutBuilder(builder: (context, constraints) => Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final r in state.snapshot.routes) SizedBox(width: (constraints.maxWidth - 8) / 2,
+          child: InkWell(borderRadius: BorderRadius.circular(14),
+            onTap: r.selected || !_canSwitch ? null : () => Navigator.pop(ctx, r.id),
+            child: Container(padding: const EdgeInsets.all(8), decoration: _decoration(border: r.completed ? _gold : r.selected ? _mint : _border),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                AspectRatio(aspectRatio: 1.3, child: _image(_cover(r))), const SizedBox(height: 8),
+                _text(r.name, bold: true), const SizedBox(height: 8),
+                _text(r.completed ? '● Завершено' : r.selected ? '● Активно' : r.status == 'unlocked' ? 'Доступно' : '● Остановлено',
+                  size: 12, color: r.completed ? _gold : r.selected ? _mint : _muted), const SizedBox(height: 6),
+                _bar(_ratio(r.progressDistance, r.totalDistance), color: r.completed ? _gold : r.selected ? _mint : _muted),
+                const SizedBox(height: 6), _text('${_percent(_ratio(r.progressDistance, r.totalDistance))} пройдено', size: 11, color: _muted),
+              ])))),
+        SizedBox(width: (constraints.maxWidth - 8) / 2, child: _panel(Column(children: [
+          const SizedBox(height: 20), const Icon(Icons.add, color: _muted, size: 38), const SizedBox(height: 8),
+          _text('Новое путешествие', color: _muted, bold: true), const SizedBox(height: 8),
+          _text('Будет добавлено в будущих обновлениях', color: _muted, size: 11), const SizedBox(height: 20),
+        ]))),
+      ])), const SizedBox(height: 12),
+      _text(widget.online ? 'Прогресс каждого путешествия сохраняется.' : 'Смена путешествия доступна только онлайн.', color: _muted, size: 12),
+      const SizedBox(height: 8), _button('Закрыть', () => Navigator.pop(ctx)),
+    ]), ctx));
+    if (!_active || id == null || !_canSwitch) return;
+    final accepted = await showDialog<bool>(context: context, builder: (ctx) => _dialog('Сменить путешествие?', Column(children: [
+      _text('Текущий маршрут будет приостановлен. Пройденное расстояние и посещённые места сохранятся.'),
+      const SizedBox(height: 12), _text('Новые шаги будут засчитываться в прогресс выбранного путешествия.'),
+      const SizedBox(height: 16), _button('Подтвердить', () => Navigator.pop(ctx, true)),
+      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена', style: TextStyle(color: _muted))),
+    ]), ctx));
+    if (_active && accepted == true) await _select(id);
+  }
+  void _tapPoint(JourneyPoint point, BuildContext ctx) {
+    if (!_active) return;
+    if (_state?.projection.reached(point) == true) {
+      unawaited(_open(point));
+    } else {
+      ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('${point.name} — ещё не посещено')));
+    }
+  }
+  Future<void> _map(RouteState state) async {
+    final route = state.projection.route;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (ctx) => Scaffold(
+      backgroundColor: const Color(0xFF071C16),
+      appBar: AppBar(backgroundColor: _surface, foregroundColor: _ink, title: const Text('Карта путешествия')),
+      body: SafeArea(child: Column(children: [
+        Expanded(child: LayoutBuilder(builder: (context, constraints) => InteractiveViewer(
+          minScale: 1, maxScale: 8, boundaryMargin: const EdgeInsets.all(32),
+          child: Center(child: SizedBox(width: constraints.maxWidth,
+            child: ValueListenableBuilder<RouteState?>(valueListenable: _liveState,
+              builder: (context, latest, _) {
+                final shown = latest != null && latest.projection.route.id == route.id ? latest : state;
+                return JourneyMap(route: shown.projection.route, points: shown.snapshot.pointsFor(route.id),
+                  projection: shown.projection, onPoint: (p) => _tapPoint(p, ctx));
+              }))),
+        ))),
+        Padding(padding: const EdgeInsets.all(12), child: _text('Разведите пальцы для увеличения. Нажмите на посещённую точку, чтобы открыть дневник.', color: _muted, size: 12)),
+      ])),
+    )));
+  }
+  Widget _header() => Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 12), child: Row(children: [
+    CircleAvatar(backgroundColor: _tile, child: IconButton(onPressed: widget.onInventory, icon: const Icon(Icons.inventory_2_outlined, color: _ink))),
+    Expanded(child: Column(children: [_text('Маршруты', size: 23, bold: true), _text('Ваш путь к новым мирам', size: 11, color: _muted)])),
+    CircleAvatar(backgroundColor: _tile, child: IconButton(onPressed: widget.onProfile, icon: const Icon(Icons.person_outline, color: _ink))),
+  ]));
+  Widget _content(RouteState state) {
+    final p = state.projection, r = p.route;
+    final points = state.snapshot.pointsFor(r.id);
+    final visited = points.where(p.reached).toList();
+    final remaining = points.where((point) => !p.reached(point)).toList();
+    final next = remaining.isEmpty ? null : remaining.first;
+    final previous = visited.isEmpty ? 0.0 : visited.last.distanceFromStart;
+    final ratio = _ratio(p.distance, r.totalDistance);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (p.selectionUncertain) _text('Выбор маршрута не подтверждён. Подключитесь к серверу.', color: _gold),
+      if (_stale || !widget.online) _text('Последние сохранённые данные', color: _muted, size: 12),
+      InkWell(borderRadius: BorderRadius.circular(14), onTap: () => unawaited(_choose(state)), child: _panel(Row(children: [
+        _image(_cover(r), width: 68, height: 68), const SizedBox(width: 12),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _text('Активное путешествие', size: 11, color: _muted), _text(r.name, size: 16, bold: true),
+          _text('Выбрать путешествие', size: 12, color: _mint),
+        ])), const Icon(Icons.keyboard_arrow_down, color: _mint),
+      ]))), const SizedBox(height: 10),
+      _panel(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _text('Пройденный путь', size: 12, color: _muted),
+        Row(children: [Expanded(child: _text('${_km(p.distance)} / ${_km(r.totalDistance)} км', size: 22, bold: true)),
+          _text(_percent(ratio), color: _mint, bold: true)]), const SizedBox(height: 8), _bar(ratio), const SizedBox(height: 8),
+        _text('Посещено мест: ${visited.length} из ${points.length}', size: 12, color: _muted),
+        if (p.provisional) _text('Предварительно · подтверждено ${_km(r.progressDistance)} км', color: _gold, size: 11),
+      ])), const SizedBox(height: 16),
+      Center(child: _text('Карта путешествия', size: 19, bold: true)), const SizedBox(height: 8),
+      ClipRRect(borderRadius: BorderRadius.circular(14), child: JourneyMap(route: r, points: points, projection: p, onPoint: (point) => _tapPoint(point, context), onExpand: () => unawaited(_map(state)))),
+      const SizedBox(height: 16), Center(child: _text('Следующая остановка', size: 19, bold: true)), const SizedBox(height: 8),
+      if (next != null) _panel(Row(children: [
+        _image(null, width: 78, height: 78), const SizedBox(width: 12),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _text(next.name, bold: true), _text('Осталось ${_km(next.distanceFromStart - p.distance)} км', color: _muted, size: 12),
+          const SizedBox(height: 10), _bar(_ratio(p.distance - previous, next.distanceFromStart - previous)),
+        ])),
+      ])) else _panel(_text(r.completed ? 'Путешествие завершено!' : 'Путь пройден предварительно. Ожидается синхронизация.', color: r.completed ? _gold : _mint, bold: true)),
+      const SizedBox(height: 20), Row(children: [Expanded(child: _text('Дневник путешествия', size: 18, bold: true)), _text('${visited.length} / ${points.length}', color: _mint, bold: true)]),
+      const SizedBox(height: 8),
+      for (final point in visited) Padding(padding: const EdgeInsets.only(bottom: 6), child: InkWell(
+        borderRadius: BorderRadius.circular(14), onTap: () => unawaited(_open(point)), child: _panel(Row(children: [
+          _image(point.imageUrl, width: 64, height: 44), const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _text(point.name, bold: true), _text('Запись №${point.pointOrder}${point.confirmed ? '' : ' · предварительно'}', color: _muted, size: 11),
+          ])), Icon(point.confirmed ? Icons.chevron_right : Icons.schedule, color: _muted),
+        ])))),
+      if (remaining.isNotEmpty) _panel(Row(children: [const Icon(Icons.lock_outline, color: _muted), const SizedBox(width: 14),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _text('Неизведанные локации', color: _muted, bold: true), _text('Ещё ${remaining.length} записей', color: _muted, size: 12),
+        ]))])),
+    ]);
+  }
+  @override
+  Widget build(BuildContext context) => Column(children: [
+    _header(), if (_busy || _refreshing) const LinearProgressIndicator(color: _mint),
+    Expanded(child: RefreshIndicator(onRefresh: () => _refresh(network: true), child: ListView(
+      physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(12, 0, 12, 20), children: [
+        if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: _text(_error!, color: _gold)),
+        if (_state != null) _content(_state!) else _panel(_text(_refreshing ? 'Загрузка путешествий…' : 'Для первого получения путешествий необходимо подключение к серверу.', color: _muted)),
+        if (_error != null || _state == null) TextButton(onPressed: _busy || _refreshing ? null : () => _refresh(network: true), child: const Text('Обновить')),
+      ],
+    ))),
+  ]);
+}
