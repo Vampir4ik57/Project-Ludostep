@@ -7,7 +7,6 @@ import '../../../core/network/api_client.dart';
 import '../../inventory/services/bonus_inventory_service.dart';
 import '../../resources/models/resource_snapshot.dart';
 import '../../resources/repositories/resource_cache.dart';
-import 'expedition_background_painter.dart';
 
 /// Экран колеса приключений.
 ///
@@ -1315,13 +1314,6 @@ class _WheelScreenState extends State<WheelScreen>
     return Stack(
       fit: StackFit.expand,
       children: [
-        const Positioned.fill(
-          child: RepaintBoundary(
-            child: CustomPaint(
-              painter: ExpeditionBackgroundPainter(),
-            ),
-          ),
-        ),
         ScrollConfiguration(
           behavior: ScrollConfiguration.of(context).copyWith(
             overscroll: false,
