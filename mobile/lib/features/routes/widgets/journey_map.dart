@@ -3,43 +3,75 @@ import 'package:flutter/material.dart';
 import '../models/route_snapshot.dart';
 
 /// The map uses normalized coordinates; distances are independent of pixels.
-class JourneyMap extends StatelessWidget {
+class JourneyMap extends StatefulWidget {
   const JourneyMap({super.key, required this.route, required this.points,
-    required this.projection, this.onPoint, this.onExpand});
+    required this.projection, this.onPoint, this.onInteractionChanged});
   final Journey route;
   final List<JourneyPoint> points;
   final RouteProjection projection;
   final ValueChanged<JourneyPoint>? onPoint;
-  final VoidCallback? onExpand;
+  final ValueChanged<bool>? onInteractionChanged;
+
+  @override
+  State<JourneyMap> createState() => _JourneyMapState();
+}
+
+class _JourneyMapState extends State<JourneyMap> {
+  final _transform = TransformationController();
+  final _pointers = <int>{};
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  void _down(PointerDownEvent event) {
+    if (_pointers.add(event.pointer) && _pointers.length == 1) {
+      widget.onInteractionChanged?.call(true);
+    }
+  }
+
+  void _up(PointerEvent event) {
+    if (_pointers.remove(event.pointer) && _pointers.isEmpty) {
+      widget.onInteractionChanged?.call(false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: route.mapWidth / route.mapHeight,
+    aspectRatio: widget.route.mapWidth / widget.route.mapHeight,
     child: LayoutBuilder(builder: (context, constraints) {
       final size = Size(constraints.maxWidth, constraints.maxHeight);
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapUp: (details) {
-          if (onPoint == null || points.isEmpty) { onExpand?.call(); return; }
-          JourneyPoint? nearest;
-          var distance = 18.0;
-          for (final p in points) {
-            final d = (details.localPosition - mapOffset(p.position, size)).distance;
-            if (d < distance) { distance = d; nearest = p; }
-          }
-          if (nearest != null) { onPoint!(nearest); } else { onExpand?.call(); }
-        },
-        child: Stack(fit: StackFit.expand, children: [
-          const ColoredBox(color: Color(0xFF163B32)),
-          if (route.mapImageUrl?.startsWith('assets/') == true)
-            Image.asset(route.mapImageUrl!, fit: BoxFit.fill,
-              errorBuilder: (_, __, ___) => const Center(child: Text('Карта недоступна'))),
-          CustomPaint(painter: JourneyPathPainter(points, projection)),
-          if (onExpand != null) Positioned(right: 8, bottom: 8,
-            child: Material(color: const Color(0xDD092820), borderRadius: BorderRadius.circular(10),
-              child: IconButton(tooltip: 'Развернуть карту', onPressed: onExpand,
-                icon: const Icon(Icons.fullscreen, color: Colors.white)))),
-        ]),
+      return Listener(
+        onPointerDown: _down, onPointerUp: _up, onPointerCancel: _up,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) {
+            JourneyPoint? nearest;
+            var distance = 18.0;
+            for (final p in widget.points) {
+              final center = MatrixUtils.transformPoint(_transform.value, mapOffset(p.position, size));
+              final d = (details.localPosition - center).distance;
+              if (d < distance) { distance = d; nearest = p; }
+            }
+            if (nearest != null) widget.onPoint?.call(nearest);
+          },
+          child: Stack(fit: StackFit.expand, children: [
+            InteractiveViewer(
+              transformationController: _transform,
+              minScale: 1, maxScale: 8,
+              child: SizedBox.fromSize(size: size, child: Stack(fit: StackFit.expand, children: [
+                const ColoredBox(color: Color(0xFF163B32)),
+                if (widget.route.mapImageUrl?.startsWith('assets/') == true)
+                  Image.asset(widget.route.mapImageUrl!, fit: BoxFit.fill,
+                    errorBuilder: (_, __, ___) => const Center(child: Text('Карта недоступна'))),
+              ])),
+            ),
+            IgnorePointer(child: CustomPaint(painter: JourneyPathPainter(
+              widget.points, widget.projection, transformation: _transform))),
+          ]),
+        ),
       );
     }),
   );
@@ -53,7 +85,14 @@ double segmentFraction(double distance, double start, double end) =>
     ((distance - start) / (end - start)).clamp(0.0, 1.0).toDouble();
 
 class JourneyPathPainter extends CustomPainter {
-  JourneyPathPainter(this.points, this.projection);
+  JourneyPathPainter(this.points, this.projection, {this.transformation})
+      : super(repaint: transformation);
+  final TransformationController? transformation;
+  Offset _position(RouteCoordinate p, Size size) {
+    final offset = mapOffset(p, size);
+    final matrix = transformation?.value;
+    return matrix == null ? offset : MatrixUtils.transformPoint(matrix, offset);
+  }
   final List<JourneyPoint> points;
   final RouteProjection projection;
   static const mint = Color(0xFF58E7B4), cream = Color(0xFFE6D9A6),
@@ -62,16 +101,18 @@ class JourneyPathPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (points.isEmpty) return;
-    final width = (size.width / 180).clamp(1.6, 5.0).toDouble();
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    const width = 2.0;
     Paint line(Color color, double w) => Paint()..color = color..strokeWidth = w
       ..style = PaintingStyle.stroke..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round;
-    var current = mapOffset(points.first.position, size);
+    var current = _position(points.first.position, size);
     for (var i = 1; i < points.length; i++) {
       final a = points[i - 1], b = points[i];
-      final start = mapOffset(a.position, size);
+      final start = _position(a.position, size);
       final path = Path()..moveTo(start.dx, start.dy);
       for (final coordinate in [...b.pathGeometry, b.position]) {
-        final p = mapOffset(coordinate, size);
+        final p = _position(coordinate, size);
         path.lineTo(p.dx, p.dy);
       }
       for (final metric in path.computeMetrics()) {
@@ -88,9 +129,9 @@ class JourneyPathPainter extends CustomPainter {
         if (done > 0) current = metric.getTangentForOffset(done)?.position ?? current;
       }
     }
-    final radius = (size.width / 120).clamp(2.7, 7.0).toDouble();
+    const radius = 3.5;
     for (final p in points) {
-      final center = mapOffset(p.position, size);
+      final center = _position(p.position, size);
       final color = p.confirmed ? mint : projection.reached(p) ? provisional : cream;
       canvas.drawCircle(center, radius + 1, Paint()..color = dark);
       canvas.drawCircle(center, radius, Paint()..color = color);
@@ -99,8 +140,10 @@ class JourneyPathPainter extends CustomPainter {
     canvas.drawCircle(current, radius + 3, Paint()..color = dark);
     canvas.drawCircle(current, radius + 2, line(projection.provisional ? provisional : mint, 1.6));
     canvas.drawCircle(current, radius * .65, Paint()..color = Colors.white);
+    canvas.restore();
   }
   @override
   bool shouldRepaint(covariant JourneyPathPainter oldDelegate) =>
-    oldDelegate.points != points || oldDelegate.projection != projection;
+    oldDelegate.points != points || oldDelegate.projection != projection ||
+    oldDelegate.transformation != transformation;
 }

@@ -80,7 +80,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
     setState(() { _busy = true; _error = null; });
     try {
       final state = await _service.select(widget.userId, id, widget.prepareSwitch);
-      if (_active) setState(() { _state = state; _stale = false; });
+      if (_active) setState(() { _state = state; _stale = false; _selectedPointId = null; _mapTouched = false; });
     } catch (_) {
       if (!_active) return;
       try {
@@ -177,33 +177,47 @@ class _RoutesScreenState extends State<RoutesScreen> {
     ]), ctx));
     if (_active && accepted == true) await _select(id);
   }
-  void _tapPoint(JourneyPoint point, BuildContext ctx) {
-    if (!_active) return;
-    if (_state?.projection.reached(point) == true) {
-      unawaited(_open(point));
-    } else {
-      ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('${point.name} — ещё не посещено')));
+  int? _selectedPointId;
+  bool _mapTouched = false;
+
+  Widget _mapPanel(List<JourneyPoint> points, RouteProjection projection) {
+    JourneyPoint? selected;
+    for (final point in points) {
+      if (point.id == _selectedPointId) { selected = point; break; }
     }
-  }
-  Future<void> _map(RouteState state) async {
-    final route = state.projection.route;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (ctx) => Scaffold(
-      backgroundColor: const Color(0xFF071C16),
-      appBar: AppBar(backgroundColor: _surface, foregroundColor: _ink, title: const Text('Карта путешествия')),
-      body: SafeArea(child: Column(children: [
-        Expanded(child: LayoutBuilder(builder: (context, constraints) => InteractiveViewer(
-          minScale: 1, maxScale: 8, boundaryMargin: const EdgeInsets.all(32),
-          child: Center(child: SizedBox(width: constraints.maxWidth,
-            child: ValueListenableBuilder<RouteState?>(valueListenable: _liveState,
-              builder: (context, latest, _) {
-                final shown = latest != null && latest.projection.route.id == route.id ? latest : state;
-                return JourneyMap(route: shown.projection.route, points: shown.snapshot.pointsFor(route.id),
-                  projection: shown.projection, onPoint: (p) => _tapPoint(p, ctx));
-              }))),
-        ))),
-        Padding(padding: const EdgeInsets.all(12), child: _text('Разведите пальцы для увеличения. Нажмите на посещённую точку, чтобы открыть дневник.', color: _muted, size: 12)),
-      ])),
-    )));
+    final point = selected;
+    final reached = point != null && projection.reached(point);
+    final color = reached ? _mint : _muted;
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: _decoration(color: _surface),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(padding: const EdgeInsets.all(10), decoration: _decoration(),
+          constraints: const BoxConstraints(minHeight: 60),
+          child: point == null
+            ? Center(child: _text('Выберите точку', size: 18, color: _muted, bold: true))
+            : Row(children: [
+                Icon(reached ? Icons.check_circle : Icons.radio_button_unchecked,
+                  color: reached ? _mint : const Color(0xFFE6D9A6), size: 20),
+                const SizedBox(width: 8),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  _text(point.name, bold: true),
+                  _text(reached ? (point.confirmed ? 'Посещено' : 'Посещено предварительно') : 'Не посещено',
+                    color: color, size: 11),
+                  _text('${_km(point.distanceFromStart)} км от начала', color: _muted, size: 11),
+                ])),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: reached ? () => unawaited(_open(point)) : null,
+                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF208E70),
+                    foregroundColor: _ink, disabledBackgroundColor: _border,
+                    disabledForegroundColor: _muted, padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                  child: Text(reached ? 'Запись →' : 'Закрыто', style: const TextStyle(fontSize: 12))),
+              ])),
+        const SizedBox(height: 8),
+        _text('Разведите пальцы для увеличения.\nНажмите на точку, чтобы узнать о локации.', color: _muted, size: 12),
+      ]),
+    );
   }
   Widget _header() => Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 12), child: Row(children: [
     CircleAvatar(backgroundColor: _tile, child: IconButton(onPressed: widget.onInventory, icon: const Icon(Icons.inventory_2_outlined, color: _ink))),
@@ -236,7 +250,11 @@ class _RoutesScreenState extends State<RoutesScreen> {
         if (p.provisional) _text('Предварительно · подтверждено ${_km(r.progressDistance)} км', color: _gold, size: 11),
       ])), const SizedBox(height: 16),
       Center(child: _text('Карта путешествия', size: 19, bold: true)), const SizedBox(height: 8),
-      ClipRRect(borderRadius: BorderRadius.circular(14), child: JourneyMap(route: r, points: points, projection: p, onPoint: (point) => _tapPoint(point, context), onExpand: () => unawaited(_map(state)))),
+      ClipRRect(borderRadius: BorderRadius.circular(14), child: JourneyMap(
+        key: ValueKey(r.id), route: r, points: points, projection: p,
+        onPoint: (point) => setState(() => _selectedPointId = point.id),
+        onInteractionChanged: (active) { if (mounted) setState(() => _mapTouched = active); })),
+      const SizedBox(height: 8), _mapPanel(points, p),
       const SizedBox(height: 16), Center(child: _text('Следующая остановка', size: 19, bold: true)), const SizedBox(height: 8),
       if (next != null) _panel(Row(children: [
         _image(null, width: 78, height: 78), const SizedBox(width: 12),
@@ -264,7 +282,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
   Widget build(BuildContext context) => Column(children: [
     _header(), if (_busy || _refreshing) const LinearProgressIndicator(color: _mint),
     Expanded(child: RefreshIndicator(onRefresh: () => _refresh(network: true), child: ListView(
-      physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(12, 0, 12, 20), children: [
+      physics: _mapTouched ? const NeverScrollableScrollPhysics() : const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.fromLTRB(12, 0, 12, 20), children: [
         if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: _text(_error!, color: _gold)),
         if (_state != null) _content(_state!) else _panel(_text(_refreshing ? 'Загрузка путешествий…' : 'Для первого получения путешествий необходимо подключение к серверу.', color: _muted)),
         if (_error != null || _state == null) TextButton(onPressed: _busy || _refreshing ? null : () => _refresh(network: true), child: const Text('Обновить')),
