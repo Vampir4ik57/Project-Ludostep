@@ -2870,6 +2870,13 @@ class _StepsRing extends StatelessWidget
     final dateSize = lerpDouble(10, 18, scale)!;
     final numberSize = lerpDouble(26, 62, scale)!;
     final percentSize = lerpDouble(11, 19, scale)!;
+    final stepCountText = isLoading ? '...' : _formatNumber(steps);
+
+    // Keep the step count inside the inner edge of the circular progress ring.
+    // FittedBox only reduces the text when a longer value (for example 10 000)
+    // would otherwise touch or cross the ring; shorter values keep their size.
+    final numberMaxWidth =
+        (size - strokeWidth * 2 - 24).clamp(0.0, size).toDouble() * 0.9;
 
     return SizedBox(
       width: size,
@@ -2892,14 +2899,22 @@ class _StepsRing extends StatelessWidget
                 ),
               ),
               SizedBox(height: lerpDouble(3, 9, scale)!),
-              Text(
-                isLoading ? '...' : _formatNumber(steps),
-                style: TextStyle(
-                  color: _HomeColors.text,
-                  fontSize: numberSize,
-                  fontWeight: FontWeight.w400,
-                  letterSpacing: lerpDouble(0.5, 2.5, scale)!,
-                  height: 1.05,
+              SizedBox(
+                width: numberMaxWidth,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    stepCountText,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      color: _HomeColors.text,
+                      fontSize: numberSize,
+                      fontWeight: FontWeight.w400,
+                      letterSpacing: lerpDouble(0.5, 2.5, scale)!,
+                      height: 1.05,
+                    ),
+                  ),
                 ),
               ),
               SizedBox(height: lerpDouble(2, 7, scale)!),
