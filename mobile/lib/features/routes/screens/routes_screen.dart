@@ -219,11 +219,31 @@ class _RoutesScreenState extends State<RoutesScreen> {
       ]),
     );
   }
-  Widget _header() => Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 12), child: Row(children: [
-    CircleAvatar(backgroundColor: _tile, child: IconButton(onPressed: widget.onInventory, icon: const Icon(Icons.inventory_2_outlined, color: _ink))),
-    Expanded(child: Column(children: [_text('Маршруты', size: 23, bold: true), _text('Ваш путь к новым мирам', size: 11, color: _muted)])),
-    CircleAvatar(backgroundColor: _tile, child: IconButton(onPressed: widget.onProfile, icon: const Icon(Icons.person_outline, color: _ink))),
-  ]));
+  Widget _header() => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+    child: Row(
+      children: [
+        _RoutesHeaderAction(
+          icon: const _RoutesInventoryIcon(),
+          tooltip: 'Инвентарь',
+          onPressed: widget.onInventory,
+        ),
+        Expanded(
+          child: Column(
+            children: [
+              _text('Маршруты', size: 23, bold: true),
+              _text('Ваш путь к новым мирам', size: 11, color: _muted),
+            ],
+          ),
+        ),
+        _RoutesHeaderAction(
+          icon: const _RoutesProfileIcon(),
+          tooltip: 'Профиль',
+          onPressed: widget.onProfile,
+        ),
+      ],
+    ),
+  );
   Widget _content(RouteState state) {
     final p = state.projection, r = p.route;
     final points = state.snapshot.pointsFor(r.id);
@@ -289,4 +309,161 @@ class _RoutesScreenState extends State<RoutesScreen> {
       ],
     ))),
   ]);
+}
+
+
+/// Header action styled exactly like the inventory/profile actions on Home.
+class _RoutesHeaderAction extends StatelessWidget {
+  const _RoutesHeaderAction({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final Widget icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          onTap: onPressed,
+          customBorder: const CircleBorder(),
+          child: Ink(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: const Color(0xFF17362B),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: const Color(0xFF496858),
+                width: 1.35,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.13),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Center(child: icon),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Backpack with a lock badge, matching the Home and Tasks screens.
+class _RoutesInventoryIcon extends StatelessWidget {
+  const _RoutesInventoryIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 31,
+      height: 31,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          const Center(
+            child: Icon(
+              Icons.backpack_outlined,
+              color: Color(0xFFE0EAE4),
+              size: 29,
+            ),
+          ),
+          Positioned(
+            right: -2,
+            bottom: -1,
+            child: Container(
+              width: 15,
+              height: 15,
+              decoration: BoxDecoration(
+                color: const Color(0xFF204A38),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: const Color(0xFF7EDAB3),
+                  width: 1,
+                ),
+              ),
+              child: const Center(
+                child: Icon(
+                  Icons.lock_rounded,
+                  color: Color(0xFFE0EAE4),
+                  size: 9,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Custom profile outline matching the Home and Tasks screens.
+class _RoutesProfileIcon extends StatelessWidget {
+  const _RoutesProfileIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: const Size(30, 30),
+      painter: _RoutesProfileIconPainter(),
+    );
+  }
+}
+
+class _RoutesProfileIconPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    const color = Color(0xFFE0EAE4);
+
+    final outline = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.3
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawCircle(
+      Offset(size.width * 0.5, size.height * 0.29),
+      size.width * 0.135,
+      outline,
+    );
+
+    final shoulders = Path()
+      ..moveTo(size.width * 0.17, size.height * 0.86)
+      ..lineTo(size.width * 0.17, size.height * 0.78)
+      ..cubicTo(
+        size.width * 0.17,
+        size.height * 0.61,
+        size.width * 0.33,
+        size.height * 0.53,
+        size.width * 0.50,
+        size.height * 0.53,
+      )
+      ..cubicTo(
+        size.width * 0.67,
+        size.height * 0.53,
+        size.width * 0.83,
+        size.height * 0.61,
+        size.width * 0.83,
+        size.height * 0.78,
+      )
+      ..lineTo(size.width * 0.83, size.height * 0.86)
+      ..close();
+
+    canvas.drawPath(shoulders, outline);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RoutesProfileIconPainter oldDelegate) => false;
 }
