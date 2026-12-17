@@ -3,7 +3,7 @@
   "short_name": "LudoStep",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#071C16",
+  "background_color": "#86AA90",
   "theme_color": "#071C16",
   "description": "LudoStep — приключения начинаются с каждого шага.",
   "orientation": "portrait-primary",

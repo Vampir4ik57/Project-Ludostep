@@ -52,12 +52,15 @@ class WelcomeScreen extends StatelessWidget
                     borderRadius: BorderRadius.circular(24),
                   ),
 
-                  child: const Center(
-                    child: Text(
-                      '🪿',
-                      style: TextStyle(
-                        fontSize: 76,
-                      ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(24),
+                    child: Image.asset(
+                      'assets/shared/goose_mascot.webp',
+                      width: 116,
+                      height: 116,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.high,
+                      semanticLabel: 'Маскот LudoStep — гусь',
                     ),
                   ),
                 ),
