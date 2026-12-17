@@ -19,7 +19,7 @@ services:
       # PostgreSQL 18 stores its cluster under /var/lib/postgresql/18/docker.
       # Mount the parent directory so the named volume persists correctly.
       - postgres_data:/var/lib/postgresql
-      # These full bootstrap scripts include the schema and migrations through V19.
+      # These full bootstrap scripts include the schema and migrations through V20.
       # Docker executes them only when postgres_data is first initialized.
       - ./database/ludostep.sql:/docker-entrypoint-initdb.d/10-ludostep.sql:ro
       - ./database/ludostep_test.sql:/docker-entrypoint-initdb.d/20-ludostep_test.sql:ro

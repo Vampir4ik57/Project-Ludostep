@@ -105,3 +105,9 @@ tree.txt
 **/tree.txt
 backend.rar
 **/backend.rar
+
+# Local database backups and Android diagnostics
+*.backup
+/mobile/android-crash.txt
+/mobile/android-memory.txt
+/mobile/android-test-log.txt

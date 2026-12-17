@@ -1,6 +1,0 @@
-<!-- Add this dependency inside the existing <dependencies> element in backend/pom.xml.
-     Spring Boot 4.2.0 manages the Spring Session version; do not add a version here. -->
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-session-jdbc</artifactId>
-</dependency>
