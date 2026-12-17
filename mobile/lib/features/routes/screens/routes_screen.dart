@@ -130,13 +130,13 @@ class _RoutesScreenState extends State<RoutesScreen> {
       ])));
 
   Future<void> _open(JourneyPoint point) async {
-    if (!_active || !(_state?.projection.reached(point) ?? false)) return;
+    if (!_active || !(point.isFinish || (_state?.projection.reached(point) ?? false))) return;
     await showDialog<void>(context: context, builder: (ctx) => _dialog(point.name, Column(
       crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _text('Запись №${point.pointOrder} · ${_km(point.distanceFromStart)} км', color: _mint),
         const SizedBox(height: 12),
         if (point.imageUrl != null) ...[AspectRatio(aspectRatio: 1.45, child: _image(point.imageUrl)), const SizedBox(height: 12)],
-        _text(point.description ?? (point.confirmed ? 'Запись пока не добавлена.' :
+        _text(point.description ?? ((point.confirmed || point.isFinish) ? 'Запись пока не добавлена.' :
           'Точка достигнута предварительно. Запись станет доступна после синхронизации.'), size: 16),
         const SizedBox(height: 12), _button('Закрыть', () => Navigator.pop(ctx)),
       ]), ctx));
@@ -204,15 +204,16 @@ class _RoutesScreenState extends State<RoutesScreen> {
                   _text(point.name, bold: true),
                   _text(reached ? (point.confirmed ? 'Посещено' : 'Посещено предварительно') : 'Не посещено',
                     color: color, size: 11),
+                  if (point.isFinish) _text(reached ? 'Цель достигнута' : 'Цель путешествия', color: _gold, size: 11),
                   _text('${_km(point.distanceFromStart)} км от начала', color: _muted, size: 11),
                 ])),
                 const SizedBox(width: 8),
-                FilledButton(onPressed: reached ? () => unawaited(_open(point)) : null,
+                FilledButton(onPressed: (reached || point.isFinish) ? () => unawaited(_open(point)) : null,
                   style: FilledButton.styleFrom(backgroundColor: const Color(0xFF208E70),
                     foregroundColor: _ink, disabledBackgroundColor: _border,
                     disabledForegroundColor: _muted, padding: const EdgeInsets.symmetric(horizontal: 12),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
-                  child: Text(reached ? 'Запись →' : 'Закрыто', style: const TextStyle(fontSize: 12))),
+                  child: Text((reached || point.isFinish) ? 'Запись →' : 'Закрыто', style: const TextStyle(fontSize: 12))),
               ])),
         const SizedBox(height: 8),
         _text('Разведите пальцы для увеличения.\nНажмите на точку, чтобы узнать о локации.', color: _muted, size: 12),
@@ -271,13 +272,13 @@ class _RoutesScreenState extends State<RoutesScreen> {
       ])), const SizedBox(height: 16),
       Center(child: _text('Карта путешествия', size: 19, bold: true)), const SizedBox(height: 8),
       ClipRRect(borderRadius: BorderRadius.circular(14), child: JourneyMap(
-        key: ValueKey(r.id), route: r, points: points, projection: p,
+        key: ValueKey(r.id), route: r, points: points, projection: p, selectedPointId: _selectedPointId,
         onPoint: (point) => setState(() => _selectedPointId = point.id),
         onInteractionChanged: (active) { if (mounted) setState(() => _mapTouched = active); })),
       const SizedBox(height: 8), _mapPanel(points, p),
       const SizedBox(height: 16), Center(child: _text('Следующая остановка', size: 19, bold: true)), const SizedBox(height: 8),
       if (next != null) _panel(Row(children: [
-        _image(null, width: 78, height: 78), const SizedBox(width: 12),
+        _image(next.imageUrl, width: 78, height: 78), const SizedBox(width: 12),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _text(next.name, bold: true), _text('Осталось ${_km(next.distanceFromStart - p.distance)} км', color: _muted, size: 12),
           const SizedBox(height: 10), _bar(_ratio(p.distance - previous, next.distanceFromStart - previous)),
@@ -285,16 +286,16 @@ class _RoutesScreenState extends State<RoutesScreen> {
       ])) else _panel(_text(r.completed ? 'Путешествие завершено!' : 'Путь пройден предварительно. Ожидается синхронизация.', color: r.completed ? _gold : _mint, bold: true)),
       const SizedBox(height: 20), Row(children: [Expanded(child: _text('Дневник путешествия', size: 18, bold: true)), _text('${visited.length} / ${points.length}', color: _mint, bold: true)]),
       const SizedBox(height: 8),
-      for (final point in visited) Padding(padding: const EdgeInsets.only(bottom: 6), child: InkWell(
+      for (final point in points.where((point) => p.reached(point) || point.isFinish)) Padding(padding: const EdgeInsets.only(bottom: 6), child: InkWell(
         borderRadius: BorderRadius.circular(14), onTap: () => unawaited(_open(point)), child: _panel(Row(children: [
           _image(point.imageUrl, width: 64, height: 44), const SizedBox(width: 10),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            _text(point.name, bold: true), _text('Запись №${point.pointOrder}${point.confirmed ? '' : ' · предварительно'}', color: _muted, size: 11),
-          ])), Icon(point.confirmed ? Icons.chevron_right : Icons.schedule, color: _muted),
+            _text(point.name, bold: true), _text(point.isFinish && !p.reached(point) ? 'Цель путешествия' : 'Запись №${point.pointOrder}${point.confirmed ? '' : ' · предварительно'}', color: _muted, size: 11),
+          ])), Icon((point.confirmed || point.isFinish) ? Icons.chevron_right : Icons.schedule, color: _muted),
         ])))),
-      if (remaining.isNotEmpty) _panel(Row(children: [const Icon(Icons.lock_outline, color: _muted), const SizedBox(width: 14),
+      if (remaining.any((point) => !point.isFinish)) _panel(Row(children: [const Icon(Icons.lock_outline, color: _muted), const SizedBox(width: 14),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          _text('Неизведанные локации', color: _muted, bold: true), _text('Ещё ${remaining.length} записей', color: _muted, size: 12),
+          _text('Неизведанные локации', color: _muted, bold: true), _text('Ещё ${remaining.where((point) => !point.isFinish).length} записей', color: _muted, size: 12),
         ]))])),
     ]);
   }

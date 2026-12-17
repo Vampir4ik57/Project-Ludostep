@@ -5,8 +5,9 @@ import '../models/route_snapshot.dart';
 /// The map uses normalized coordinates; distances are independent of pixels.
 class JourneyMap extends StatefulWidget {
   const JourneyMap({super.key, required this.route, required this.points,
-    required this.projection, this.onPoint, this.onInteractionChanged});
+    required this.projection, this.onPoint, this.onInteractionChanged, this.selectedPointId});
   final Journey route;
+  final int? selectedPointId;
   final List<JourneyPoint> points;
   final RouteProjection projection;
   final ValueChanged<JourneyPoint>? onPoint;
@@ -69,7 +70,7 @@ class _JourneyMapState extends State<JourneyMap> {
               ])),
             ),
             IgnorePointer(child: CustomPaint(painter: JourneyPathPainter(
-              widget.points, widget.projection, transformation: _transform))),
+              widget.points, widget.projection, transformation: _transform, selectedPointId: widget.selectedPointId))),
           ]),
         ),
       );
@@ -85,9 +86,10 @@ double segmentFraction(double distance, double start, double end) =>
     ((distance - start) / (end - start)).clamp(0.0, 1.0).toDouble();
 
 class JourneyPathPainter extends CustomPainter {
-  JourneyPathPainter(this.points, this.projection, {this.transformation})
+  JourneyPathPainter(this.points, this.projection, {this.transformation, this.selectedPointId})
       : super(repaint: transformation);
   final TransformationController? transformation;
+  final int? selectedPointId;
   Offset _position(RouteCoordinate p, Size size) {
     final offset = mapOffset(p, size);
     final matrix = transformation?.value;
@@ -133,17 +135,31 @@ class JourneyPathPainter extends CustomPainter {
     for (final p in points) {
       final center = _position(p.position, size);
       final color = p.confirmed ? mint : projection.reached(p) ? provisional : cream;
+      if (p.id == selectedPointId) {
+        canvas.drawCircle(center, 15, Paint()..color = color.withAlpha(40));
+        canvas.drawCircle(center, 11, Paint()..color = color.withAlpha(90));
+        canvas.drawCircle(center, 7, Paint()..color = dark);
+        canvas.drawCircle(center, 3.5, Paint()..color = color);
+        continue;
+      }
       canvas.drawCircle(center, radius + 1, Paint()..color = dark);
       canvas.drawCircle(center, radius, Paint()..color = color);
       if (!projection.reached(p)) canvas.drawCircle(center, radius * .55, Paint()..color = dark);
     }
-    canvas.drawCircle(current, radius + 3, Paint()..color = dark);
-    canvas.drawCircle(current, radius + 2, line(projection.provisional ? provisional : mint, 1.6));
-    canvas.drawCircle(current, radius * .65, Paint()..color = Colors.white);
+    final pinColor = projection.provisional ? provisional : mint;
+    final head = current - const Offset(0, 18);
+    final pin = Path()..moveTo(current.dx, current.dy)
+      ..cubicTo(current.dx - 4, current.dy - 7, head.dx - 10, head.dy + 5, head.dx - 10, head.dy)
+      ..arcTo(Rect.fromCircle(center: head, radius: 10), math.pi, math.pi, false)
+      ..cubicTo(head.dx + 10, head.dy + 5, current.dx + 4, current.dy - 7, current.dx, current.dy)
+      ..close();
+    canvas.drawPath(pin, Paint()..color = pinColor);
+    canvas.drawPath(pin, line(const Color(0xFFCBF8E8), 1.5));
+    canvas.drawCircle(head, 4, Paint()..color = const Color(0xFFCBF8E8));
     canvas.restore();
   }
   @override
   bool shouldRepaint(covariant JourneyPathPainter oldDelegate) =>
     oldDelegate.points != points || oldDelegate.projection != projection ||
-    oldDelegate.transformation != transformation;
+    oldDelegate.transformation != transformation || oldDelegate.selectedPointId != selectedPointId;
 }
