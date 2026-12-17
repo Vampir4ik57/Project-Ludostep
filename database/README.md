@@ -9,9 +9,9 @@ psql -U postgres -d postgres -f ludostep.sql
 
 ### Если команда psql не распознаётся
 
-Укажите полный путь к исполняемому файлу PostgreSQL (для версии 17):
+Укажите полный путь к исполняемому файлу PostgreSQL (для версии 18):
 
-& "C:\Program Files\PostgreSQL\17\bin\psql.exe" -U postgres -d postgres -f ludostep.sql
+& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -U postgres -d postgres -f ludostep.sql
 
 После запуска потребуется ввести пароль пользователя postgres.
 

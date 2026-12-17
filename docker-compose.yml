@@ -1,0 +1,65 @@
+name: ludostep
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}
+      # The SQL bootstrap scripts connect to this maintenance database and create
+      # ludostep and ludostep_test themselves.
+      POSTGRES_DB: postgres
+      TZ: ${LUDOSTEP_GAME_ZONE:-Europe/Moscow}
+    ports:
+      # Keep PostgreSQL bound to localhost. Default 5433 avoids colliding with
+      # a PostgreSQL 18 instance already installed directly on Windows.
+      - "${DB_BIND_ADDRESS:-127.0.0.1}:${DB_PORT:-5433}:5432"
+    volumes:
+      # PostgreSQL 18 stores its cluster under /var/lib/postgresql/18/docker.
+      # Mount the parent directory so the named volume persists correctly.
+      - postgres_data:/var/lib/postgresql
+      # These full bootstrap scripts include the schema and migrations through V19.
+      # Docker executes them only when postgres_data is first initialized.
+      - ./database/ludostep.sql:/docker-entrypoint-initdb.d/10-ludostep.sql:ro
+      - ./database/ludostep_test.sql:/docker-entrypoint-initdb.d/20-ludostep_test.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d ludostep"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    stop_grace_period: 1m
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/ludostep
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}
+      LUDOSTEP_GAME_ZONE: ${LUDOSTEP_GAME_ZONE:-Europe/Moscow}
+      LUDOSTEP_DEV_MODE: ${LUDOSTEP_DEV_MODE:-false}
+      LUDOSTEP_AVATAR_STORAGE_DIR: /var/lib/ludostep/avatars
+      SPRING_JPA_SHOW_SQL: ${SPRING_JPA_SHOW_SQL:-false}
+      SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL: "false"
+      TZ: ${LUDOSTEP_GAME_ZONE:-Europe/Moscow}
+    ports:
+      # Localhost is the safe default. Use BACKEND_BIND_ADDRESS=0.0.0.0 only
+      # when a physical phone must reach the API over the local Wi-Fi network.
+      - "${BACKEND_BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8080}:8080"
+    volumes:
+      # User-uploaded profile avatars live outside the database and need their own volume.
+      - avatar_data:/var/lib/ludostep/avatars
+    depends_on:
+      db:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres_data:
+  avatar_data:
