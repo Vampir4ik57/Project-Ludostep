@@ -12,6 +12,7 @@ import '../../../core/time/game_clock.dart';
 import '../../../core/network/server_config.dart';
 import '../../developer/developer_screen.dart';
 import '../../onboarding/screens/welcome_screen.dart';
+import '../../onboarding/widgets/welcome_gift_dialog.dart';
 import '../../profile/widgets/profile_panel.dart';
 import '../../profile/services/app_settings_preferences.dart';
 import '../../profile/services/goals_reminder_settings.dart';
@@ -35,6 +36,7 @@ import '../../inventory/screens/inventory_screen.dart';
 import '../../inventory/services/bonus_inventory_service.dart';
 import 'wheel_screen.dart';
 import 'expedition_background_painter.dart';
+import '../../resources/models/resource_snapshot.dart';
 import '../../resources/repositories/resource_cache.dart';
 import '../../streaks/models/streak_status.dart';
 
@@ -128,6 +130,11 @@ class _HomeScreenState extends State<HomeScreen>
   bool _allowHomeScrollPastPause = false;
   bool _isLoggingOut = false;
   bool _reauthDialogOpen = false;
+  int? _welcomeGiftCheckedUserId;
+  int? _welcomeGiftAcknowledgementPendingUserId;
+  int? _welcomeGiftDeferredUserId;
+  bool _welcomeGiftDialogOpen = false;
+  Future<void>? _welcomeGiftFlow;
   late final AnimationController _operationFeedbackController;
   OverlayEntry? _operationFeedbackEntry;
   Timer? _operationFeedbackTimer;
@@ -158,6 +165,9 @@ class _HomeScreenState extends State<HomeScreen>
       },
     );
     _dailyGoalReady = _loadDailyGoal();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_ensureWelcomeGiftShown());
+    });
     unawaited(_refreshNetworkAndSteps());
     _loadAppSettings();
     _startStepTimer();
@@ -172,6 +182,8 @@ class _HomeScreenState extends State<HomeScreen>
       ApiClient.instance.networkLost();
       setState(() {});
     } else {
+      _welcomeGiftDeferredUserId = null;
+      unawaited(_ensureWelcomeGiftShown());
       unawaited(_refreshMainQuest(network: true));
     }
     if (_stepSync.networkChanged(online)) {
@@ -191,6 +203,10 @@ class _HomeScreenState extends State<HomeScreen>
           setState(() {});
         }
         _stepSync.networkChanged(online);
+        if (online) {
+          _welcomeGiftDeferredUserId = null;
+          unawaited(_ensureWelcomeGiftShown());
+        }
       }
     } catch (error) {
       debugPrint('LudoStep connectivity: ${error.runtimeType}');
@@ -320,6 +336,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (state == AppLifecycleState.resumed && !_isLoggingOut)
     {
       _networkActive = true;
+      _welcomeGiftDeferredUserId = null;
+      unawaited(_ensureWelcomeGiftShown());
       _stepSync.requestSoon();
       final goalReload = _loadDailyGoal();
       _dailyGoalReady = goalReload;
@@ -532,6 +550,187 @@ class _HomeScreenState extends State<HomeScreen>
     return ok && active() && (await StepSyncRepository().pending(userId)).isEmpty;
   }
 
+  bool _isWelcomeGiftUserActive(int userId) =>
+      mounted &&
+      !_isLoggingOut &&
+      ApiClient.instance.currentUser?.id == userId;
+
+  /// Displays the one-time gift created by the backend during registration.
+  /// The mobile app never grants the reward itself.
+  Future<void> _ensureWelcomeGiftShown() {
+    final userId = ApiClient.instance.currentUser?.id;
+    if (userId == null || !mounted || _isLoggingOut) {
+      return Future<void>.value();
+    }
+
+    final active = _welcomeGiftFlow;
+    if (active != null) return active;
+    if (_welcomeGiftDialogOpen) return Future<void>.value();
+
+    // If the player already saw the dialog but the acknowledgement request
+    // failed, retry only the acknowledgement. It is idempotent on the server.
+    if (_welcomeGiftAcknowledgementPendingUserId == userId) {
+      late final Future<void> retry;
+      retry = _retryWelcomeGiftAcknowledgement(userId).whenComplete(() {
+        if (identical(_welcomeGiftFlow, retry)) _welcomeGiftFlow = null;
+      });
+      _welcomeGiftFlow = retry;
+      return retry;
+    }
+
+    if (_welcomeGiftCheckedUserId == userId ||
+        _welcomeGiftDeferredUserId == userId) {
+      return Future<void>.value();
+    }
+
+    late final Future<void> flow;
+    flow = _showWelcomeGiftIfPending(userId).whenComplete(() {
+      if (identical(_welcomeGiftFlow, flow)) _welcomeGiftFlow = null;
+    });
+    _welcomeGiftFlow = flow;
+    return flow;
+  }
+
+  Future<void> _showWelcomeGiftIfPending(int userId) async {
+    try {
+      // Do not open a modal while HomeScreen is still building its first frame.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!_isWelcomeGiftUserActive(userId)) return;
+
+      final api = ApiClient.instance;
+      if (api.connection != SessionConnection.online) {
+        final restored = await api.verifyOnline(userId);
+        if (!restored || !_isWelcomeGiftUserActive(userId)) return;
+      }
+
+      final gift = await api.getWelcomeGift(userId);
+      if (!_isWelcomeGiftUserActive(userId)) return;
+
+      final eligible = gift['eligible'];
+      if (eligible is! bool) {
+        throw const FormatException(
+          'Некорректный ответ о приветственном подарке.',
+        );
+      }
+      if (!eligible) {
+        // Existing accounts and already acknowledged gifts are not pending.
+        _welcomeGiftCheckedUserId = userId;
+        return;
+      }
+
+      final rawAmount = gift['amount'];
+      if (rawAmount is! num || rawAmount.toInt() != 200) {
+        throw const FormatException(
+          'Не удалось подтвердить размер приветственного подарка.',
+        );
+      }
+
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        _welcomeGiftDeferredUserId = userId;
+        return;
+      }
+
+      _welcomeGiftDialogOpen = true;
+      int? destination;
+      try {
+        destination = await showDialog<int>(
+          context: context,
+          barrierDismissible: false,
+          useRootNavigator: true,
+          builder: (dialogContext) => WelcomeGiftDialog(
+            onDestinationSelected: (index) {
+              Navigator.of(dialogContext, rootNavigator: true).pop(index);
+            },
+          ),
+        );
+      } finally {
+        _welcomeGiftDialogOpen = false;
+      }
+
+      if (!_isWelcomeGiftUserActive(userId)) return;
+      if (destination == null) {
+        // Keep the gift pending and retry after the next resume/reconnection.
+        _welcomeGiftDeferredUserId = userId;
+        return;
+      }
+
+      setState(() => _selectedIndex = destination!);
+      // Mark locally before the network call so overlapping callbacks cannot
+      // show a second dialog while the acknowledgement is in flight.
+      _welcomeGiftCheckedUserId = userId;
+      try {
+        await api.acknowledgeWelcomeGift(userId);
+        if (!_isWelcomeGiftUserActive(userId)) return;
+        _welcomeGiftAcknowledgementPendingUserId = null;
+      } catch (error, stackTrace) {
+        if (_isWelcomeGiftUserActive(userId)) {
+          _welcomeGiftAcknowledgementPendingUserId = userId;
+        }
+        debugPrint('Welcome gift acknowledgement failed: ${error.runtimeType}');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+
+      // The backend already credited 200 ОО during registration. Refresh only
+      // the local balance snapshot; never issue another grant from the client.
+      var balanceRefreshed = false;
+      try {
+        balanceRefreshed =
+            await StepSyncRuntime.run(userId, refreshBalance: true);
+      } catch (error, stackTrace) {
+        debugPrint('Welcome gift balance refresh failed: ${error.runtimeType}');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+
+      // Fall back to the authenticated foreground API if the sync worker has
+      // no restorable session on this device.
+      if (!balanceRefreshed &&
+          _isWelcomeGiftUserActive(userId) &&
+          api.connection == SessionConnection.online) {
+        try {
+          final generation = await ResourceCache.instance.markDirty(userId);
+          final snapshot = ResourceSnapshot.fromJson(
+            await api.getResourceSnapshot(userId),
+          );
+          await ResourceCache.instance.save(userId, snapshot, generation);
+        } catch (error, stackTrace) {
+          debugPrint(
+            'Welcome gift direct balance refresh failed: ${error.runtimeType}',
+          );
+          debugPrintStack(stackTrace: stackTrace);
+        }
+      }
+
+      if (_isWelcomeGiftUserActive(userId)) {
+        await _refreshDisplayedResource(userId);
+      }
+    } catch (error, stackTrace) {
+      // Do not cache failures: a temporary network/session error must be
+      // retried on app resume or when connectivity returns.
+      debugPrint('Welcome gift lookup failed: ${error.runtimeType}');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
+  Future<void> _retryWelcomeGiftAcknowledgement(int userId) async {
+    if (!_isWelcomeGiftUserActive(userId)) return;
+    try {
+      final api = ApiClient.instance;
+      if (api.connection != SessionConnection.online) {
+        final restored = await api.verifyOnline(userId);
+        if (!restored || !_isWelcomeGiftUserActive(userId)) return;
+      }
+      await api.acknowledgeWelcomeGift(userId);
+      if (_isWelcomeGiftUserActive(userId)) {
+        _welcomeGiftAcknowledgementPendingUserId = null;
+      }
+    } catch (error, stackTrace) {
+      debugPrint(
+        'Welcome gift acknowledgement retry failed: ${error.runtimeType}',
+      );
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
   Future<void> _checkStreak(int userId) async {
     if (_streakCheckInFlight || !mounted || _isLoggingOut ||
         ApiClient.instance.currentUser?.id != userId) {
@@ -540,6 +739,8 @@ class _HomeScreenState extends State<HomeScreen>
 
     _streakCheckInFlight = true;
     try {
+      await _ensureWelcomeGiftShown();
+      if (!_isWelcomeGiftUserActive(userId)) return;
       await _dailyGoalReady;
       if (!mounted || _isLoggingOut || ApiClient.instance.currentUser?.id != userId) return;
 

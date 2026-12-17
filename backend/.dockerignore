@@ -1,0 +1,24 @@
+# Git and IDE metadata
+.git
+.idea
+.vscode
+*.iml
+
+# Maven build outputs and logs
+target/
+**/target/
+*.log
+logs/
+
+# Local environment files and credentials
+.env
+.env.*
+*.jks
+*.keystore
+key.properties
+
+# Temporary/editor files
+*.tmp
+*.temp
+*.swp
+*~

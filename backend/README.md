@@ -5,7 +5,7 @@ REST API приложения LudoStep на Java 25, Spring Boot и PostgreSQL. 
 ## 1. Требования
 
 - JDK 25;
-- PostgreSQL 17;
+- PostgreSQL 18;
 - Maven или Maven Wrapper из проекта;
 - IntelliJ IDEA (необязательно).
 
